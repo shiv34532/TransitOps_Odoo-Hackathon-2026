@@ -198,6 +198,18 @@ function sanitizeCsvCell(val) {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+function isValidEmail(email) {
+  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isStrongPassword(password) {
+  return typeof password === 'string' && password.length >= 8;
+}
+
+function hashResetToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+}
+
 // ---------------- AUTHENTICATION & RBAC MIDDLEWARE ----------------
 
 async function verifySessionToken(token) {
@@ -324,11 +336,11 @@ app.post('/api/register', authLimiter, async (req, res) => {
     return res.status(400).json({ error: 'All fields (name, email, password, role) are required' });
   }
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!isValidEmail(email)) {
     return res.status(400).json({ error: 'Invalid email format' });
   }
 
-  if (password.length < 8) {
+  if (!isStrongPassword(password)) {
     return res.status(400).json({ error: 'Password must be at least 8 characters long' });
   }
 
@@ -393,6 +405,104 @@ app.post('/api/logout', authenticateToken, async (req, res) => {
     return res.json({ message: 'Logged out successfully' });
   } catch (error) {
     return handleServerError(res, error, 'POST /api/logout');
+  }
+});
+
+app.post('/api/forgot-password', authLimiter, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+
+  if (!isValidEmail(email)) {
+    return res.status(400).json({ error: 'Invalid email format' });
+  }
+
+  const genericMessage = 'If an account with that email exists, a password reset token has been generated.';
+
+  try {
+    const db = await getDb();
+    const user = await db.get('SELECT id, email FROM users WHERE LOWER(email) = ?', [email]);
+
+    if (!user) {
+      return res.status(200).json({ message: genericMessage });
+    }
+
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = hashResetToken(rawToken);
+    const expiresAt = toSqlDateTime(new Date(Date.now() + 15 * 60 * 1000));
+
+    await withTransaction(async (tx) => {
+      await tx.run('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0', [user.id]);
+      await tx.run(
+        'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)',
+        [user.id, tokenHash, expiresAt]
+      );
+    });
+
+    const responsePayload = { message: genericMessage };
+    if (process.env.NODE_ENV !== 'production') {
+      responsePayload.devResetToken = rawToken;
+    }
+
+    return res.status(200).json(responsePayload);
+  } catch (error) {
+    return handleServerError(res, error, 'POST /api/forgot-password');
+  }
+});
+
+app.post('/api/reset-password', authLimiter, async (req, res) => {
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+  if (!token) {
+    return res.status(400).json({ error: 'Reset token is required' });
+  }
+
+  if (!isStrongPassword(newPassword)) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters long' });
+  }
+
+  const tokenHash = hashResetToken(token);
+
+  try {
+    const outcome = await withTransaction(async (tx) => {
+      const record = await tx.get(
+        'SELECT id, user_id, expires_at, used FROM password_reset_tokens WHERE token_hash = ?',
+        [tokenHash]
+      );
+
+      if (!record || Number(record.used) === 1) {
+        return { ok: false };
+      }
+
+      const expDate = parseSqlDateTimeUtc(record.expires_at);
+      if (Number.isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+        return { ok: false };
+      }
+
+      const markUsed = await tx.run(
+        'UPDATE password_reset_tokens SET used = 1 WHERE id = ? AND used = 0',
+        [record.id]
+      );
+      if (markUsed.changes !== 1) {
+        return { ok: false };
+      }
+
+      const passwordHash = bcrypt.hashSync(newPassword, 10);
+      await tx.run('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, record.user_id]);
+      await tx.run('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0', [record.user_id]);
+      await tx.run('UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0', [record.user_id]);
+
+      return { ok: true };
+    });
+
+    if (!outcome.ok) {
+      return res.status(400).json({ error: 'Invalid or expired reset token' });
+    }
+
+    return res.status(200).json({
+      message: 'Password has been reset successfully. Please log in with your new password.'
+    });
+  } catch (error) {
+    return handleServerError(res, error, 'POST /api/reset-password');
   }
 });
 

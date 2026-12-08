@@ -415,6 +415,7 @@ test('10. MySQL schema DDL validation and adapter withTransaction / lastID norma
   const expectedTables = [
     'users',
     'sessions',
+    'password_reset_tokens',
     'vehicles',
     'drivers',
     'trips',
@@ -525,4 +526,135 @@ test('11. Static security checks: escapeHtml usage, no hardcoded JWT_SECRET, log
   assert.equal(sanitizeFilename('../../etc/passwd'), 'passwd');
   assert.equal(isSafeStoredFilename('vehicle-1-123-abc-doc.pdf', '1'), true);
   assert.equal(isSafeStoredFilename('../vehicle-1-123-abc-doc.pdf', '1'), false);
+
+  assert.match(indexHtml, /id="auth-card-forgot"/);
+  assert.match(indexHtml, /id="link-to-forgot"/);
+  assert.match(appJs, /\$\{API_BASE\}\/forgot-password/);
+  assert.match(appJs, /\$\{API_BASE\}\/reset-password/);
+});
+
+test('12. Forgot & Reset Password flow: non-enumeration, token validation, reuse/expiry 400, password change & JWT revocation', async () => {
+  const regRes = await api('/api/register', {
+    method: 'POST',
+    body: {
+      name: 'Reset User',
+      email: 'resetuser@transitops.com',
+      password: 'OldPassword123',
+      role: 'Driver'
+    }
+  });
+  assert.equal(regRes.status, 201);
+  const existingJwt = regRes.data.token;
+  assert.ok(existingJwt);
+
+  const meBefore = await api('/api/me', { token: existingJwt });
+  assert.equal(meBefore.status, 200);
+
+  // Invalid email format rejected
+  const badEmailRes = await api('/api/forgot-password', {
+    method: 'POST',
+    body: { email: 'not-valid-email' }
+  });
+  assert.equal(badEmailRes.status, 400);
+
+  // Unknown email returns generic 200 without devResetToken (prevents enumeration)
+  const unknownRes = await api('/api/forgot-password', {
+    method: 'POST',
+    body: { email: 'nobody-exists@transitops.com' }
+  });
+  assert.equal(unknownRes.status, 200);
+  assert.equal(unknownRes.data.devResetToken, undefined);
+
+  // Production mode suppresses devResetToken even for existing users
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  let prodRes;
+  try {
+    prodRes = await api('/api/forgot-password', {
+      method: 'POST',
+      body: { email: 'resetuser@transitops.com' }
+    });
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+  assert.equal(prodRes.status, 200);
+  assert.equal(prodRes.data.message, unknownRes.data.message);
+  assert.equal(prodRes.data.devResetToken, undefined);
+
+  // Non-production returns identical generic message + 48-char hex devResetToken
+  const forgotRes = await api('/api/forgot-password', {
+    method: 'POST',
+    body: { email: 'resetuser@transitops.com' }
+  });
+  assert.equal(forgotRes.status, 200);
+  assert.equal(forgotRes.data.message, unknownRes.data.message);
+  assert.match(forgotRes.data.devResetToken, /^[a-f0-9]{48}$/);
+  const resetToken = forgotRes.data.devResetToken;
+
+  // Invalid token rejected with 400
+  const invalidTokenRes = await api('/api/reset-password', {
+    method: 'POST',
+    body: { token: 'f'.repeat(48), newPassword: 'NewPassword456' }
+  });
+  assert.equal(invalidTokenRes.status, 400);
+
+  // Weak password rejected with 400 without consuming valid token
+  const weakPwdRes = await api('/api/reset-password', {
+    method: 'POST',
+    body: { token: resetToken, newPassword: '123' }
+  });
+  assert.equal(weakPwdRes.status, 400);
+
+  // Valid reset succeeds
+  const resetRes = await api('/api/reset-password', {
+    method: 'POST',
+    body: { token: resetToken, newPassword: 'NewPassword456' }
+  });
+  assert.equal(resetRes.status, 200);
+
+  // Reused token rejected with 400
+  const reuseRes = await api('/api/reset-password', {
+    method: 'POST',
+    body: { token: resetToken, newPassword: 'AnotherPassword789' }
+  });
+  assert.equal(reuseRes.status, 400);
+
+  // Existing JWT session must be revoked (401)
+  const meAfter = await api('/api/me', { token: existingJwt });
+  assert.equal(meAfter.status, 401);
+
+  // Old password must be rejected (401)
+  const oldLoginRes = await api('/api/login', {
+    method: 'POST',
+    body: { email: 'resetuser@transitops.com', password: 'OldPassword123' }
+  });
+  assert.equal(oldLoginRes.status, 401);
+
+  // New password succeeds and issues working JWT
+  const newLoginRes = await api('/api/login', {
+    method: 'POST',
+    body: { email: 'resetuser@transitops.com', password: 'NewPassword456' }
+  });
+  assert.equal(newLoginRes.status, 200);
+  assert.ok(newLoginRes.data.token);
+  const meNew = await api('/api/me', { token: newLoginRes.data.token });
+  assert.equal(meNew.status, 200);
+
+  // Expired token rejected with 400
+  const forgotRes2 = await api('/api/forgot-password', {
+    method: 'POST',
+    body: { email: 'resetuser@transitops.com' }
+  });
+  assert.equal(forgotRes2.status, 200);
+  const expiredToken = forgotRes2.data.devResetToken;
+  const db = await getDb();
+  await db.run(
+    "UPDATE password_reset_tokens SET expires_at = '2000-01-01 00:00:00' WHERE user_id = (SELECT id FROM users WHERE email = ?)",
+    ['resetuser@transitops.com']
+  );
+  const expiredRes = await api('/api/reset-password', {
+    method: 'POST',
+    body: { token: expiredToken, newPassword: 'NewPassword789' }
+  });
+  assert.equal(expiredRes.status, 400);
 });

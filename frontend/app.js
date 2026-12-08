@@ -28,8 +28,11 @@ const appContainer = document.getElementById('app-container');
 // Forms & Cards
 const authCardLogin = document.getElementById('auth-card-login');
 const authCardRegister = document.getElementById('auth-card-register');
+const authCardForgot = document.getElementById('auth-card-forgot');
 const loginForm = document.getElementById('login-form');
 const registerForm = document.getElementById('register-form');
+const forgotRequestForm = document.getElementById('forgot-request-form');
+const resetPasswordForm = document.getElementById('reset-password-form');
 
 // Fields
 const loginEmail = document.getElementById('login-email');
@@ -38,12 +41,18 @@ const registerName = document.getElementById('register-name');
 const registerEmail = document.getElementById('register-email');
 const registerPassword = document.getElementById('register-password');
 const registerRole = document.getElementById('register-role');
+const forgotEmail = document.getElementById('forgot-email');
+const resetTokenInput = document.getElementById('reset-token');
+const resetNewPasswordInput = document.getElementById('reset-new-password');
 
 // Toggles & Alerts
 const linkToRegister = document.getElementById('link-to-register');
 const linkToLogin = document.getElementById('link-to-login');
+const linkToForgot = document.getElementById('link-to-forgot');
+const linkForgotToLogin = document.getElementById('link-forgot-to-login');
 const loginErrorAlert = document.getElementById('login-error-alert');
 const registerErrorAlert = document.getElementById('register-error-alert');
+const forgotStatusAlert = document.getElementById('forgot-status-alert');
 const btnLogout = document.getElementById('btn-logout');
 
 // Form Input Shake Error Helper
@@ -90,20 +99,56 @@ function isValidContactNumber(value) {
   return /^[0-9]{10}$/.test(value);
 }
 
-// Toggle between Login and Register views
+function setAuthAlert(alertEl, message, type = 'danger') {
+  if (!alertEl) return;
+  alertEl.textContent = message;
+  alertEl.className = `alert alert-${type === 'success' ? 'success' : 'danger'}`;
+}
+
+function hideAuthAlert(alertEl) {
+  if (!alertEl) return;
+  alertEl.classList.add('hidden');
+}
+
+function showAuthCard(cardName) {
+  hideAuthAlert(loginErrorAlert);
+  hideAuthAlert(registerErrorAlert);
+  hideAuthAlert(forgotStatusAlert);
+
+  authCardLogin.classList.toggle('hidden', cardName !== 'login');
+  authCardRegister.classList.toggle('hidden', cardName !== 'register');
+  if (authCardForgot) {
+    authCardForgot.classList.toggle('hidden', cardName !== 'forgot');
+  }
+}
+
+// Toggle between Login, Register, and Forgot Password views
 linkToRegister.addEventListener('click', (e) => {
   e.preventDefault();
-  loginErrorAlert.classList.add('hidden');
-  authCardLogin.classList.add('hidden');
-  authCardRegister.classList.remove('hidden');
+  showAuthCard('register');
 });
 
 linkToLogin.addEventListener('click', (e) => {
   e.preventDefault();
-  registerErrorAlert.classList.add('hidden');
-  authCardRegister.classList.add('hidden');
-  authCardLogin.classList.remove('hidden');
+  showAuthCard('login');
 });
+
+if (linkToForgot) {
+  linkToForgot.addEventListener('click', (e) => {
+    e.preventDefault();
+    showAuthCard('forgot');
+    if (forgotEmail && loginEmail.value.trim()) {
+      forgotEmail.value = loginEmail.value.trim();
+    }
+  });
+}
+
+if (linkForgotToLogin) {
+  linkForgotToLogin.addEventListener('click', (e) => {
+    e.preventDefault();
+    showAuthCard('login');
+  });
+}
 
 // Check Login on Launch
 function checkAuth() {
@@ -128,8 +173,7 @@ loginForm.addEventListener('submit', async (e) => {
 
   if (!email || !password) {
     shakeElement(loginForm);
-    loginErrorAlert.textContent = 'Please enter both email and password';
-    loginErrorAlert.classList.remove('hidden');
+    setAuthAlert(loginErrorAlert, 'Please enter both email and password', 'danger');
     return;
   }
 
@@ -157,8 +201,7 @@ loginForm.addEventListener('submit', async (e) => {
     switchTab('dashboard');
   } catch (err) {
     shakeElement(loginForm);
-    loginErrorAlert.textContent = err.message;
-    loginErrorAlert.classList.remove('hidden');
+    setAuthAlert(loginErrorAlert, err.message, 'danger');
   }
 });
 
@@ -189,8 +232,7 @@ registerForm.addEventListener('submit', async (e) => {
 
   if (!name || !email || !password || !role) {
     shakeElement(registerForm);
-    registerErrorAlert.textContent = 'All fields are required';
-    registerErrorAlert.classList.remove('hidden');
+    setAuthAlert(registerErrorAlert, 'All fields are required', 'danger');
     return;
   }
 
@@ -218,10 +260,96 @@ registerForm.addEventListener('submit', async (e) => {
     switchTab('dashboard');
   } catch (err) {
     shakeElement(registerForm);
-    registerErrorAlert.textContent = err.message;
-    registerErrorAlert.classList.remove('hidden');
+    setAuthAlert(registerErrorAlert, err.message, 'danger');
   }
 });
+
+// Handle Forgot Password Token Request
+if (forgotRequestForm) {
+  forgotRequestForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    hideAuthAlert(forgotStatusAlert);
+
+    const email = forgotEmail.value.trim();
+    if (!email) {
+      shakeElement(forgotRequestForm);
+      setAuthAlert(forgotStatusAlert, 'Please enter your registered email address', 'danger');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to request password reset');
+
+      if (data.devResetToken && resetTokenInput) {
+        resetTokenInput.value = data.devResetToken;
+        setAuthAlert(
+          forgotStatusAlert,
+          `${data.message} Dev reset token pre-filled below (expires in 15 minutes).`,
+          'success'
+        );
+      } else {
+        setAuthAlert(forgotStatusAlert, data.message, 'success');
+      }
+    } catch (err) {
+      shakeElement(forgotRequestForm);
+      setAuthAlert(forgotStatusAlert, err.message, 'danger');
+    }
+  });
+}
+
+// Handle Reset Password Submission
+if (resetPasswordForm) {
+  resetPasswordForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    hideAuthAlert(forgotStatusAlert);
+
+    const token = resetTokenInput ? resetTokenInput.value.trim() : '';
+    const newPassword = resetNewPasswordInput ? resetNewPasswordInput.value : '';
+
+    if (!token || !newPassword) {
+      shakeElement(resetPasswordForm);
+      setAuthAlert(forgotStatusAlert, 'Both reset token and new password are required', 'danger');
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      shakeElement(resetPasswordForm);
+      setAuthAlert(forgotStatusAlert, 'Password must be at least 8 characters long', 'danger');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, newPassword })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Password reset failed');
+
+      if (resetTokenInput) resetTokenInput.value = '';
+      if (resetNewPasswordInput) resetNewPasswordInput.value = '';
+      if (forgotEmail && forgotEmail.value.trim()) {
+        loginEmail.value = forgotEmail.value.trim();
+      }
+      loginPassword.value = '';
+
+      showAuthCard('login');
+      setAuthAlert(loginErrorAlert, data.message || 'Password updated! Log in with your new password.', 'success');
+    } catch (err) {
+      shakeElement(resetPasswordForm);
+      setAuthAlert(forgotStatusAlert, err.message, 'danger');
+    }
+  });
+}
 
 // Quick Login Helper
 function quickLogin(role) {
