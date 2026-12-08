@@ -1,4 +1,6 @@
 node_modules/
 backend/database.sqlite
+uploads/
+.env
 .DS_Store
 *.log

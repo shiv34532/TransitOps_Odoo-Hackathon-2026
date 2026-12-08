@@ -73,10 +73,10 @@
           <div class="quick-login-section">
             <h4>Quick Test Login:</h4>
             <div class="quick-login-pills">
-              <button class="pill-btn" onclick="quickLogin('manager')">Fleet Manager</button>
-              <button class="pill-btn" onclick="quickLogin('safety')">Safety Officer</button>
-              <button class="pill-btn" onclick="quickLogin('driver')">Driver</button>
-              <button class="pill-btn" onclick="quickLogin('finance')">Finance Analyst</button>
+              <button type="button" class="pill-btn" data-quick-login="manager">Fleet Manager</button>
+              <button type="button" class="pill-btn" data-quick-login="safety">Safety Officer</button>
+              <button type="button" class="pill-btn" data-quick-login="driver">Driver</button>
+              <button type="button" class="pill-btn" data-quick-login="finance">Finance Analyst</button>
             </div>
           </div>
         </div>
@@ -124,11 +124,19 @@
               <div class="input-wrapper">
                 <i class="bx bx-shield input-icon"></i>
                 <select id="register-role" required>
-                  <option value="Fleet Manager">Fleet Manager</option>
-                  <option value="Safety Officer">Safety Officer</option>
                   <option value="Driver">Driver</option>
+                  <option value="Safety Officer">Safety Officer</option>
                   <option value="Financial Analyst">Financial Analyst</option>
+                  <option value="Fleet Manager">Fleet Manager</option>
                 </select>
+              </div>
+            </div>
+
+            <div class="form-group hidden" id="register-invite-group">
+              <label for="register-invite-code">Manager Invite Code (if required)</label>
+              <div class="input-wrapper">
+                <i class="bx bx-key input-icon"></i>
+                <input type="text" id="register-invite-code" placeholder="Enter manager invite code">
               </div>
             </div>
 
@@ -466,17 +474,17 @@
                     <td>✓</td>
                   </tr>
                   <tr>
-                    <td>Dispatcher</td>
+                    <td>Driver</td>
                     <td>View</td>
+                    <td>View</td>
+                    <td>Create</td>
                     <td>–</td>
-                    <td>✓</td>
-                    <td>✓</td>
                     <td>–</td>
                     <td>–</td>
                   </tr>
                   <tr>
                     <td>Safety Officer</td>
-                    <td>–</td>
+                    <td>View</td>
                     <td>✓</td>
                     <td>View</td>
                     <td>–</td>
@@ -487,7 +495,7 @@
                     <td>Financial Analyst</td>
                     <td>View</td>
                     <td>–</td>
-                    <td>–</td>
+                    <td>View</td>
                     <td>✓</td>
                     <td>✓</td>
                     <td>–</td>

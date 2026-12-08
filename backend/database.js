@@ -1,36 +1,29 @@
-const sqlite3 = require('sqlite3').verbose();
-const { open } = require('sqlite');
-const path = require('path');
 const bcrypt = require('bcryptjs');
+const { getDb, withTransaction, getDbDialect, closeDb } = require('./db/adapter');
 
-const dbPath = path.join(__dirname, 'database.sqlite');
-
-async function getDb() {
-  return open({
-    filename: dbPath,
-    driver: sqlite3.Database
-  });
-}
-
-async function initDb() {
-  const db = await getDb();
-
-  // Enable foreign keys
+async function initSqliteSchema(db) {
   await db.run('PRAGMA foreign_keys = ON;');
 
-  // Create Users Table
   await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('Fleet Manager', 'Driver', 'Safety Officer', 'Financial Analyst'))
+      role TEXT NOT NULL CHECK (role IN ('Fleet Manager', 'Driver', 'Safety Officer', 'Financial Analyst')),
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
-  `);
 
-  // Create Vehicles Table
-  await db.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      token_jti TEXT UNIQUE NOT NULL,
+      expires_at TEXT NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS vehicles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       registration_number TEXT UNIQUE NOT NULL,
@@ -42,24 +35,18 @@ async function initDb() {
       region TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'Available' CHECK (status IN ('Available', 'On Trip', 'In Shop', 'Retired'))
     );
-  `);
 
-  // Create Drivers Table
-  await db.exec(`
     CREATE TABLE IF NOT EXISTS drivers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       license_number TEXT UNIQUE NOT NULL,
       license_category TEXT NOT NULL,
-      license_expiry_date TEXT NOT NULL, -- YYYY-MM-DD
+      license_expiry_date TEXT NOT NULL,
       contact_number TEXT NOT NULL,
       safety_score INTEGER NOT NULL DEFAULT 100,
       status TEXT NOT NULL DEFAULT 'Available' CHECK (status IN ('Available', 'On Trip', 'Off Duty', 'Suspended'))
     );
-  `);
 
-  // Create Trips Table
-  await db.exec(`
     CREATE TABLE IF NOT EXISTS trips (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       source TEXT NOT NULL,
@@ -75,10 +62,7 @@ async function initDb() {
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE RESTRICT,
       FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE RESTRICT
     );
-  `);
 
-  // Create Maintenance Logs Table
-  await db.exec(`
     CREATE TABLE IF NOT EXISTS maintenance_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       vehicle_id INTEGER NOT NULL,
@@ -90,10 +74,7 @@ async function initDb() {
       notes TEXT,
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE
     );
-  `);
 
-  // Create Fuel Logs Table
-  await db.exec(`
     CREATE TABLE IF NOT EXISTS fuel_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       vehicle_id INTEGER NOT NULL,
@@ -104,10 +85,7 @@ async function initDb() {
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE,
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE SET NULL
     );
-  `);
 
-  // Create Expenses Table
-  await db.exec(`
     CREATE TABLE IF NOT EXISTS expenses (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       vehicle_id INTEGER NOT NULL,
@@ -117,11 +95,135 @@ async function initDb() {
       description TEXT,
       FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE
     );
-  `);
 
-  // Seed Users if empty
+    CREATE INDEX IF NOT EXISTS idx_sessions_jti ON sessions(token_jti);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_vehicles_status ON vehicles(status);
+    CREATE INDEX IF NOT EXISTS idx_vehicles_type_region ON vehicles(type, region);
+    CREATE INDEX IF NOT EXISTS idx_drivers_status ON drivers(status);
+    CREATE INDEX IF NOT EXISTS idx_drivers_expiry ON drivers(license_expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_trips_status ON trips(status);
+    CREATE INDEX IF NOT EXISTS idx_trips_vehicle_status ON trips(vehicle_id, status);
+    CREATE INDEX IF NOT EXISTS idx_trips_driver_status ON trips(driver_id, status);
+    CREATE INDEX IF NOT EXISTS idx_maint_vehicle_status ON maintenance_logs(vehicle_id, status);
+    CREATE INDEX IF NOT EXISTS idx_fuel_vehicle_date ON fuel_logs(vehicle_id, date);
+    CREATE INDEX IF NOT EXISTS idx_expenses_vehicle_date ON expenses(vehicle_id, date);
+  `);
+}
+
+async function initMysqlSchema(db) {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      email VARCHAR(191) NOT NULL UNIQUE,
+      password_hash VARCHAR(255) NOT NULL,
+      role ENUM('Fleet Manager', 'Driver', 'Safety Officer', 'Financial Analyst') NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_users_role (role)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      token_jti VARCHAR(64) NOT NULL UNIQUE,
+      expires_at DATETIME NOT NULL,
+      revoked TINYINT(1) NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_sessions_user_id (user_id),
+      INDEX idx_sessions_jti_revoked (token_jti, revoked),
+      INDEX idx_sessions_expires_at (expires_at),
+      CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS vehicles (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      registration_number VARCHAR(64) NOT NULL UNIQUE,
+      name_model VARCHAR(120) NOT NULL,
+      type VARCHAR(64) NOT NULL,
+      max_load_capacity DOUBLE NOT NULL,
+      odometer DOUBLE NOT NULL DEFAULT 0,
+      acquisition_cost DOUBLE NOT NULL DEFAULT 0,
+      region VARCHAR(64) NOT NULL,
+      status ENUM('Available', 'On Trip', 'In Shop', 'Retired') NOT NULL DEFAULT 'Available',
+      INDEX idx_vehicles_status (status),
+      INDEX idx_vehicles_type_region (type, region)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS drivers (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      license_number VARCHAR(64) NOT NULL UNIQUE,
+      license_category VARCHAR(64) NOT NULL,
+      license_expiry_date VARCHAR(10) NOT NULL,
+      contact_number VARCHAR(32) NOT NULL,
+      safety_score INT NOT NULL DEFAULT 100,
+      status ENUM('Available', 'On Trip', 'Off Duty', 'Suspended') NOT NULL DEFAULT 'Available',
+      INDEX idx_drivers_status (status),
+      INDEX idx_drivers_license_expiry (license_expiry_date)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS trips (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      source VARCHAR(120) NOT NULL,
+      destination VARCHAR(120) NOT NULL,
+      vehicle_id INT NOT NULL,
+      driver_id INT NOT NULL,
+      cargo_weight DOUBLE NOT NULL,
+      planned_distance DOUBLE NOT NULL,
+      revenue DOUBLE NOT NULL DEFAULT 0,
+      status ENUM('Draft', 'Dispatched', 'Completed', 'Cancelled') NOT NULL DEFAULT 'Draft',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at DATETIME NULL,
+      INDEX idx_trips_status (status),
+      INDEX idx_trips_vehicle_status (vehicle_id, status),
+      INDEX idx_trips_driver_status (driver_id, status),
+      CONSTRAINT fk_trips_vehicle FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_trips_driver FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS maintenance_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      vehicle_id INT NOT NULL,
+      description VARCHAR(255) NOT NULL,
+      status ENUM('Active', 'Closed') NOT NULL DEFAULT 'Active',
+      cost DOUBLE NOT NULL DEFAULT 0,
+      start_date VARCHAR(10) NOT NULL,
+      end_date VARCHAR(10) NULL,
+      notes TEXT NULL,
+      INDEX idx_maint_vehicle_status (vehicle_id, status),
+      CONSTRAINT fk_maint_vehicle FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS fuel_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      vehicle_id INT NOT NULL,
+      trip_id INT NULL,
+      liters DOUBLE NOT NULL,
+      cost DOUBLE NOT NULL,
+      date VARCHAR(10) NOT NULL,
+      INDEX idx_fuel_vehicle_date (vehicle_id, date),
+      INDEX idx_fuel_trip (trip_id),
+      CONSTRAINT fk_fuel_vehicle FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE,
+      CONSTRAINT fk_fuel_trip FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      vehicle_id INT NOT NULL,
+      type ENUM('Tolls', 'Maintenance', 'Insurance', 'Other') NOT NULL,
+      cost DOUBLE NOT NULL,
+      date VARCHAR(10) NOT NULL,
+      description TEXT NULL,
+      INDEX idx_expenses_vehicle_date (vehicle_id, date),
+      CONSTRAINT fk_expenses_vehicle FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+}
+
+async function seedInitialData(db) {
   const userCount = await db.get('SELECT COUNT(*) as count FROM users');
-  if (userCount.count === 0) {
+  if (Number(userCount.count) === 0) {
     console.log('Seeding initial users...');
     const roles = [
       { name: 'Alice Smith', email: 'manager@transitops.com', role: 'Fleet Manager', pass: 'manager123' },
@@ -139,9 +241,8 @@ async function initDb() {
     }
   }
 
-  // Seed Vehicles if empty
   const vehicleCount = await db.get('SELECT COUNT(*) as count FROM vehicles');
-  if (vehicleCount.count === 0) {
+  if (Number(vehicleCount.count) === 0) {
     console.log('Seeding initial vehicles...');
     await db.run(`INSERT INTO vehicles (registration_number, name_model, type, max_load_capacity, odometer, acquisition_cost, region, status) VALUES 
       ('MH-12-AB-5005', 'Van-05', 'Van', 500, 12000, 15000, 'West', 'Available'),
@@ -151,9 +252,8 @@ async function initDb() {
     `);
   }
 
-  // Seed Drivers if empty
   const driverCount = await db.get('SELECT COUNT(*) as count FROM drivers');
-  if (driverCount.count === 0) {
+  if (Number(driverCount.count) === 0) {
     console.log('Seeding initial drivers...');
     await db.run(`INSERT INTO drivers (name, license_number, license_category, license_expiry_date, contact_number, safety_score, status) VALUES 
       ('Alex', 'LIC-12345', 'Heavy Vehicle', '2028-06-30', '+91 9876543210', 95, 'Available'),
@@ -163,50 +263,51 @@ async function initDb() {
     `);
   }
 
-  // Seed Maintenance logs if empty
   const maintCount = await db.get('SELECT COUNT(*) as count FROM maintenance_logs');
-  if (maintCount.count === 0) {
+  if (Number(maintCount.count) === 0) {
     console.log('Seeding maintenance logs...');
-    // Sedan-03 (id: 3) is In Shop, let's create active maintenance log
     await db.run(`INSERT INTO maintenance_logs (vehicle_id, description, status, cost, start_date, end_date, notes) VALUES 
       (3, 'Engine Oil and Filter Change', 'Active', 150, '2026-07-10', NULL, 'Needs primary gasket replacement check.'),
       (1, 'Brake pad replacement', 'Closed', 320, '2026-05-12', '2026-05-13', 'Brake pads replaced successfully')
     `);
-    // Seed closed maintenance log cost as expense
     await db.run(`INSERT INTO expenses (vehicle_id, type, cost, date, description) VALUES 
       (1, 'Maintenance', 320, '2026-05-13', 'Brake pad replacement service cost')
     `);
   }
 
-  // Seed completed Trip and Fuel Logs for ROI calculation
   const tripCount = await db.get('SELECT COUNT(*) as count FROM trips');
-  if (tripCount.count === 0) {
+  if (Number(tripCount.count) === 0) {
     console.log('Seeding trips & expenses...');
-    // Create a Completed trip
     await db.run(`INSERT INTO trips (source, destination, vehicle_id, driver_id, cargo_weight, planned_distance, revenue, status, created_at, completed_at) VALUES 
       ('Mumbai', 'Pune', 1, 1, 400, 150, 800, 'Completed', '2026-07-01 08:00:00', '2026-07-01 12:30:00')
     `);
-
-    // Create a Fuel Log for that trip
     await db.run(`INSERT INTO fuel_logs (vehicle_id, trip_id, liters, cost, date) VALUES 
       (1, 1, 15, 75, '2026-07-01')
     `);
-
-    // Create another Expense (Toll)
     await db.run(`INSERT INTO expenses (vehicle_id, type, cost, date, description) VALUES 
       (1, 'Tolls', 40, '2026-07-01', 'Expressway Toll tax')
     `);
-
-    // Create a Draft trip
     await db.run(`INSERT INTO trips (source, destination, vehicle_id, driver_id, cargo_weight, planned_distance, revenue, status) VALUES 
       ('Delhi', 'Jaipur', 2, 2, 4500, 270, 2500, 'Draft')
     `);
   }
+}
 
-  console.log('Database initialized successfully.');
+async function initDb() {
+  const db = await getDb();
+  if (getDbDialect() === 'mysql') {
+    await initMysqlSchema(db);
+  } else {
+    await initSqliteSchema(db);
+  }
+  await seedInitialData(db);
+  console.log(`Database initialized successfully (${getDbDialect()}).`);
 }
 
 module.exports = {
   getDb,
+  withTransaction,
+  getDbDialect,
+  closeDb,
   initDb
 };

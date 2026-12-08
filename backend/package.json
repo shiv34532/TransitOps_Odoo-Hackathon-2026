@@ -1,11 +1,12 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "database.js",
+  "description": "TransitOps Backend API",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server.js"
+    "test": "node --test ../tests/security_auth.test.js",
+    "start": "node server.js",
+    "migrate:mysql": "node mysql/migrate.js"
   },
   "keywords": [],
   "author": "",
@@ -16,7 +17,12 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
+    "multer": "^2.2.0",
+    "mysql2": "^3.14.0",
+    "nodemailer": "^7.0.3",
     "sqlite": "^5.1.1",
     "sqlite3": "^6.0.1"
   },

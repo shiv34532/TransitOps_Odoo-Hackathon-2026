@@ -1,38 +1,232 @@
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('dotenv').config();
+
+const crypto = require('crypto');
+const fs = require('fs');
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const path = require('path');
-const fs = require('fs');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
-const { getDb, initDb } = require('./database');
+
+const { getDb, withTransaction, getDbDialect, initDb } = require('./database');
 const TripService = require('./services/tripService');
 
-// Multer config for vehicle document uploads
-const uploadDir = path.join(__dirname, '../uploads');
+const NODE_ENV = process.env.NODE_ENV || 'development';
+const PORT = Number(process.env.PORT || 3000);
+
+const PLACEHOLDER_SECRETS = new Set([
+  'transitops-secret-key-2026-super-secure',
+  'replace-with-at-least-32-character-random-secret',
+  'change-me',
+  'secret',
+  'jwt_secret'
+]);
+
+function resolveJwtSecret() {
+  const envSecret = (process.env.JWT_SECRET || '').trim();
+  if (NODE_ENV === 'production') {
+    if (!envSecret || envSecret.length < 32 || PLACEHOLDER_SECRETS.has(envSecret.toLowerCase())) {
+      throw new Error('FATAL: JWT_SECRET must be set to a strong >= 32 character secret in production.');
+    }
+    return envSecret;
+  }
+  if (envSecret && !PLACEHOLDER_SECRETS.has(envSecret.toLowerCase())) {
+    return envSecret;
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveJwtSecret();
+
+// ---------------- FILE UPLOAD CONFIG (HARDENED) ----------------
+
+const uploadDir = path.resolve(__dirname, '../uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+
+const ALLOWED_DOC_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.doc', '.docx']);
+const ALLOWED_DOC_MIMES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+]);
+
+function sanitizeFilename(rawName) {
+  const base = path.basename(String(rawName || 'document'));
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_');
+  return cleaned.slice(0, 120) || 'document';
+}
+
+function isSafeStoredFilename(filename, vehicleId) {
+  if (typeof filename !== 'string') return false;
+  if (!/^[a-zA-Z0-9._-]+$/.test(filename)) return false;
+  if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) return false;
+  if (!filename.startsWith(`vehicle-${vehicleId}-`)) return false;
+  const resolved = path.resolve(uploadDir, filename);
+  return resolved.startsWith(uploadDir + path.sep);
+}
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
-    const unique = Date.now() + '-' + Math.round(Math.random() * 1e6);
-    cb(null, `vehicle-${req.params.id}-${unique}-${file.originalname}`);
+    const unique = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const safeOrig = sanitizeFilename(file.originalname);
+    cb(null, `vehicle-${req.params.id}-${unique}-${safeOrig}`);
   }
 });
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } }); // 5MB limit
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(String(file.originalname || '')).toLowerCase();
+    if (!ALLOWED_DOC_EXTS.has(ext) || !ALLOWED_DOC_MIMES.has(file.mimetype)) {
+      const err = new Error('Unsupported file type. Allowed: PDF, JPG, PNG, DOC, DOCX.');
+      err.code = 'INVALID_FILE_TYPE';
+      return cb(err);
+    }
+    return cb(null, true);
+  }
+});
+
+// ---------------- EXPRESS APP & SECURITY MIDDLEWARE ----------------
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-const JWT_SECRET = 'transitops-secret-key-2026-super-secure';
+app.set('trust proxy', 1);
 
-app.use(cors());
-app.use(express.json());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", 'https://cdn.jsdelivr.net', 'https://cdnjs.cloudflare.com'],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://unpkg.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://unpkg.com'],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      connectSrc: ["'self'"],
+      frameAncestors: ["'none'"],
+      objectSrc: ["'none'"]
+    }
+  },
+  crossOriginEmbedderPolicy: false
+}));
+
+const allowedOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.length === 0) {
+      if (NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+        return callback(null, true);
+      }
+      const err = new Error('Not allowed by CORS');
+      err.status = 403;
+      return callback(err);
+    }
+    if (allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    const err = new Error('Not allowed by CORS');
+    err.status = 403;
+    return callback(err);
+  },
+  credentials: true
+}));
+
+app.use(express.json({ limit: '1mb' }));
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.AUTH_RATE_LIMIT_MAX || 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts, please try again later.' }
+});
 
 // Serve static frontend files
 app.use(express.static(path.join(__dirname, '../frontend')));
 
-// Authentication Middleware
-function authenticateToken(req, res, next) {
+// ---------------- UTILITY HELPERS ----------------
+
+function handleServerError(res, err, context) {
+  console.error(`[${context}]`, err);
+  return res.status(500).json({ error: 'Internal server error' });
+}
+
+function validatePositiveIntParam(paramName = 'id') {
+  return (req, res, next) => {
+    const raw = req.params[paramName];
+    if (!/^\d+$/.test(String(raw || ''))) {
+      return res.status(400).json({ error: `Invalid ${paramName} parameter` });
+    }
+    const num = Number(raw);
+    if (!Number.isSafeInteger(num) || num <= 0) {
+      return res.status(400).json({ error: `Invalid ${paramName} parameter` });
+    }
+    req.params[paramName] = String(num);
+    next();
+  };
+}
+
+function toSqlDateTime(date = new Date()) {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function parseSqlDateTimeUtc(value) {
+  if (!value) return new Date(NaN);
+  const str = String(value);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str)) {
+    return new Date(`${str.replace(' ', 'T')}Z`);
+  }
+  return new Date(str);
+}
+
+function sanitizeCsvCell(val) {
+  let str = val === null || val === undefined ? '' : String(val);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+// ---------------- AUTHENTICATION & RBAC MIDDLEWARE ----------------
+
+async function verifySessionToken(token) {
+  const decoded = jwt.verify(token, JWT_SECRET);
+  if (!decoded || !decoded.jti) {
+    const err = new Error('Invalid session token');
+    err.status = 401;
+    throw err;
+  }
+  const db = await getDb();
+  const session = await db.get(
+    'SELECT id, user_id, revoked, expires_at FROM sessions WHERE token_jti = ?',
+    [decoded.jti]
+  );
+  if (!session || Number(session.revoked) === 1) {
+    const err = new Error('Session revoked or invalid');
+    err.status = 401;
+    throw err;
+  }
+  const expDate = parseSqlDateTimeUtc(session.expires_at);
+  if (Number.isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+    const err = new Error('Session expired');
+    err.status = 401;
+    throw err;
+  }
+  return decoded;
+}
+
+async function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
 
@@ -40,16 +234,20 @@ function authenticateToken(req, res, next) {
     return res.status(401).json({ error: 'Access token required' });
   }
 
-  jwt.verify(token, JWT_SECRET, (err, user) => {
-    if (err) {
+  try {
+    req.user = await verifySessionToken(token);
+    return next();
+  } catch (err) {
+    if (err.status === 401) {
+      return res.status(401).json({ error: err.message });
+    }
+    if (err.name === 'JsonWebTokenError' || err.name === 'TokenExpiredError' || err.name === 'NotBeforeError') {
       return res.status(403).json({ error: 'Invalid or expired token' });
     }
-    req.user = user;
-    next();
-  });
+    return handleServerError(res, err, 'authenticateToken');
+  }
 }
 
-// Role Validation Middleware
 function authorizeRoles(...allowedRoles) {
   return (req, res, next) => {
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -59,38 +257,79 @@ function authorizeRoles(...allowedRoles) {
   };
 }
 
+async function issueSessionToken(db, user) {
+  const jti = crypto.randomUUID();
+  const expiresAt = toSqlDateTime(new Date(Date.now() + 12 * 60 * 60 * 1000));
+  await db.run(
+    'INSERT INTO sessions (user_id, token_jti, expires_at, revoked) VALUES (?, ?, ?, 0)',
+    [user.id, jti, expiresAt]
+  );
+  return jwt.sign(
+    { id: user.id, email: user.email, name: user.name, role: user.role, jti },
+    JWT_SECRET,
+    { expiresIn: '12h' }
+  );
+}
+
+// ---------------- HEALTH CHECK ----------------
+
+app.get('/api/health', async (req, res) => {
+  const dbDialect = getDbDialect();
+  const timestamp = new Date().toISOString();
+  try {
+    const db = await getDb();
+    await db.get('SELECT 1 AS ok');
+    return res.json({ status: 'ok', dbDialect, dbConnected: true, timestamp });
+  } catch (err) {
+    console.error('[GET /api/health]', err);
+    return res.status(503).json({ status: 'error', dbDialect, dbConnected: false, timestamp });
+  }
+});
+
 // ---------------- AUTH ROUTES ----------------
 
-app.post('/api/login', async (req, res) => {
-  const { email, password } = req.body;
+app.post('/api/login', authLimiter, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required' });
   }
 
   try {
     const db = await getDb();
-    const user = await db.get('SELECT * FROM users WHERE email = ?', [email]);
+    const user = await db.get('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
 
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, name: user.name, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '12h' }
-    );
+    const safeUser = { id: user.id, email: user.email, name: user.name, role: user.role };
+    const token = await issueSessionToken(db, safeUser);
 
-    res.json({ token, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
+    return res.json({ token, user: safeUser });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/login');
   }
 });
 
-app.post('/api/register', async (req, res) => {
-  const { name, email, password, role } = req.body;
+app.post('/api/register', authLimiter, async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const role = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
+  const inviteCode = typeof req.body?.invite_code === 'string' ? req.body.invite_code.trim() : '';
+
   if (!name || !email || !password || !role) {
     return res.status(400).json({ error: 'All fields (name, email, password, role) are required' });
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Invalid email format' });
+  }
+
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters long' });
   }
 
   const validRoles = ['Fleet Manager', 'Safety Officer', 'Driver', 'Financial Analyst'];
@@ -98,11 +337,38 @@ app.post('/api/register', async (req, res) => {
     return res.status(400).json({ error: 'Invalid role selection' });
   }
 
+  // Govern privileged Fleet Manager registration
+  if (role === 'Fleet Manager') {
+    const allowOpen = process.env.ALLOW_OPEN_MANAGER_REGISTRATION === 'true';
+    const configuredInvite = (process.env.MANAGER_INVITE_CODE || '').trim();
+    const inviteMatches = Boolean(configuredInvite && inviteCode && inviteCode === configuredInvite);
+
+    let callerIsManager = false;
+    const authHeader = req.headers['authorization'];
+    const bearer = authHeader && authHeader.split(' ')[1];
+    if (bearer) {
+      try {
+        const caller = await verifySessionToken(bearer);
+        if (caller && caller.role === 'Fleet Manager') {
+          callerIsManager = true;
+        }
+      } catch {
+        callerIsManager = false;
+      }
+    }
+
+    if (!allowOpen && !inviteMatches && !callerIsManager) {
+      return res.status(403).json({
+        error: 'Fleet Manager registration requires manager authorization or a valid invite code'
+      });
+    }
+  }
+
   try {
     const db = await getDb();
-    const existing = await db.get('SELECT * FROM users WHERE email = ?', [email]);
+    const existing = await db.get('SELECT id FROM users WHERE LOWER(email) = ?', [email]);
     if (existing) {
-      return res.status(400).json({ error: 'User with this email already exists' });
+      return res.status(409).json({ error: 'User with this email already exists' });
     }
 
     const passwordHash = bcrypt.hashSync(password, 10);
@@ -112,11 +378,21 @@ app.post('/api/register', async (req, res) => {
     );
 
     const newUser = { id: result.lastID, name, email, role };
-    const token = jwt.sign(newUser, JWT_SECRET, { expiresIn: '12h' });
+    const token = await issueSessionToken(db, newUser);
 
-    res.status(201).json({ token, user: newUser });
+    return res.status(201).json({ token, user: newUser });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/register');
+  }
+});
+
+app.post('/api/logout', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    await db.run('UPDATE sessions SET revoked = 1 WHERE token_jti = ?', [req.user.jti]);
+    return res.json({ message: 'Logged out successfully' });
+  } catch (error) {
+    return handleServerError(res, error, 'POST /api/logout');
   }
 });
 
@@ -125,6 +401,8 @@ app.get('/api/me', authenticateToken, (req, res) => {
 });
 
 // ---------------- VEHICLE ROUTES ----------------
+
+const VALID_VEHICLE_STATUSES = ['Available', 'On Trip', 'In Shop', 'Retired'];
 
 app.get('/api/vehicles', authenticateToken, async (req, res) => {
   const { type, status, region } = req.query;
@@ -136,6 +414,9 @@ app.get('/api/vehicles', authenticateToken, async (req, res) => {
     params.push(type);
   }
   if (status) {
+    if (!VALID_VEHICLE_STATUSES.includes(status)) {
+      return res.status(400).json({ error: 'Invalid vehicle status filter' });
+    }
     query += ' AND status = ?';
     params.push(status);
   }
@@ -147,22 +428,21 @@ app.get('/api/vehicles', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const vehicles = await db.all(query, params);
-    res.json(vehicles);
+    return res.json(vehicles);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/vehicles');
   }
 });
 
 app.post('/api/vehicles', authenticateToken, authorizeRoles('Fleet Manager'), async (req, res) => {
   const { registration_number, name_model, type, max_load_capacity, odometer, acquisition_cost, region } = req.body;
 
-  if (!registration_number || !name_model || !type || !max_load_capacity || !region) {
+  if (!registration_number || !name_model || !type || max_load_capacity === undefined || !region) {
     return res.status(400).json({ error: 'Missing required vehicle fields' });
   }
 
   try {
     const db = await getDb();
-    // Unique check
     const existing = await db.get('SELECT id FROM vehicles WHERE registration_number = ?', [registration_number]);
     if (existing) {
       return res.status(400).json({ error: 'Vehicle with this registration number already exists.' });
@@ -175,24 +455,27 @@ app.post('/api/vehicles', authenticateToken, authorizeRoles('Fleet Manager'), as
     );
 
     const newVehicle = await db.get('SELECT * FROM vehicles WHERE id = ?', [result.lastID]);
-    res.status(201).json(newVehicle);
+    return res.status(201).json(newVehicle);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/vehicles');
   }
 });
 
-app.put('/api/vehicles/:id', authenticateToken, authorizeRoles('Fleet Manager'), async (req, res) => {
+app.put('/api/vehicles/:id', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   const { registration_number, name_model, type, max_load_capacity, odometer, acquisition_cost, region, status } = req.body;
+
+  if (status && !VALID_VEHICLE_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid vehicle status' });
+  }
 
   try {
     const db = await getDb();
     const vehicle = await db.get('SELECT * FROM vehicles WHERE id = ?', [id]);
     if (!vehicle) {
-      return res.status(444).json({ error: 'Vehicle not found' });
+      return res.status(404).json({ error: 'Vehicle not found' });
     }
 
-    // Unique registration number check
     if (registration_number && registration_number !== vehicle.registration_number) {
       const existing = await db.get('SELECT id FROM vehicles WHERE registration_number = ?', [registration_number]);
       if (existing) {
@@ -217,38 +500,44 @@ app.put('/api/vehicles/:id', authenticateToken, authorizeRoles('Fleet Manager'),
     );
 
     const updated = await db.get('SELECT * FROM vehicles WHERE id = ?', [id]);
-    res.json(updated);
+    return res.json(updated);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'PUT /api/vehicles/:id');
   }
 });
 
-app.delete('/api/vehicles/:id', authenticateToken, authorizeRoles('Fleet Manager'), async (req, res) => {
+app.delete('/api/vehicles/:id', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   try {
     const db = await getDb();
-    // Check if assigned to active trips
+    const vehicle = await db.get('SELECT id FROM vehicles WHERE id = ?', [id]);
+    if (!vehicle) {
+      return res.status(404).json({ error: 'Vehicle not found' });
+    }
+
     const activeTrip = await db.get("SELECT id FROM trips WHERE vehicle_id = ? AND status IN ('Draft', 'Dispatched')", [id]);
     if (activeTrip) {
       return res.status(400).json({ error: 'Cannot delete vehicle. It is currently assigned to an active or pending trip.' });
     }
 
     await db.run('DELETE FROM vehicles WHERE id = ?', [id]);
-    res.json({ message: 'Vehicle deleted successfully' });
+    return res.json({ message: 'Vehicle deleted successfully' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'DELETE /api/vehicles/:id');
   }
 });
 
 // ---------------- DRIVER ROUTES ----------------
 
+const VALID_DRIVER_STATUSES = ['Available', 'On Trip', 'Off Duty', 'Suspended'];
+
 app.get('/api/drivers', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const drivers = await db.all('SELECT * FROM drivers');
-    res.json(drivers);
+    return res.json(drivers);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/drivers');
   }
 });
 
@@ -261,7 +550,6 @@ app.post('/api/drivers', authenticateToken, authorizeRoles('Safety Officer', 'Fl
 
   try {
     const db = await getDb();
-    // Unique check
     const existing = await db.get('SELECT id FROM drivers WHERE license_number = ?', [license_number]);
     if (existing) {
       return res.status(400).json({ error: 'Driver with this license number already exists.' });
@@ -270,19 +558,23 @@ app.post('/api/drivers', authenticateToken, authorizeRoles('Safety Officer', 'Fl
     const result = await db.run(
       `INSERT INTO drivers (name, license_number, license_category, license_expiry_date, contact_number, safety_score, status) 
        VALUES (?, ?, ?, ?, ?, ?, 'Available')`,
-      [name, license_number, license_category, license_expiry_date, contact_number, safety_score || 100]
+      [name, license_number, license_category, license_expiry_date, contact_number, safety_score !== undefined ? safety_score : 100]
     );
 
     const newDriver = await db.get('SELECT * FROM drivers WHERE id = ?', [result.lastID]);
-    res.status(201).json(newDriver);
+    return res.status(201).json(newDriver);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/drivers');
   }
 });
 
-app.put('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer', 'Fleet Manager'), async (req, res) => {
+app.put('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer', 'Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   const { name, license_number, license_category, license_expiry_date, contact_number, safety_score, status } = req.body;
+
+  if (status && !VALID_DRIVER_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid driver status' });
+  }
 
   try {
     const db = await getDb();
@@ -314,25 +606,30 @@ app.put('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer', 
     );
 
     const updated = await db.get('SELECT * FROM drivers WHERE id = ?', [id]);
-    res.json(updated);
+    return res.json(updated);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'PUT /api/drivers/:id');
   }
 });
 
-app.delete('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer', 'Fleet Manager'), async (req, res) => {
+app.delete('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer', 'Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   try {
     const db = await getDb();
+    const driver = await db.get('SELECT id FROM drivers WHERE id = ?', [id]);
+    if (!driver) {
+      return res.status(404).json({ error: 'Driver not found' });
+    }
+
     const activeTrip = await db.get("SELECT id FROM trips WHERE driver_id = ? AND status IN ('Draft', 'Dispatched')", [id]);
     if (activeTrip) {
       return res.status(400).json({ error: 'Cannot delete driver. They are currently assigned to an active or pending trip.' });
     }
 
     await db.run('DELETE FROM drivers WHERE id = ?', [id]);
-    res.json({ message: 'Driver deleted successfully' });
+    return res.json({ message: 'Driver deleted successfully' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'DELETE /api/drivers/:id');
   }
 });
 
@@ -341,7 +638,6 @@ app.delete('/api/drivers/:id', authenticateToken, authorizeRoles('Safety Officer
 app.get('/api/trips', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-    // Join with vehicle and driver details
     const trips = await db.all(`
       SELECT t.*, v.name_model as vehicle_name, v.registration_number as vehicle_reg, 
              d.name as driver_name, d.license_number as driver_license
@@ -350,16 +646,16 @@ app.get('/api/trips', authenticateToken, async (req, res) => {
       JOIN drivers d ON t.driver_id = d.id
       ORDER BY t.id DESC
     `);
-    res.json(trips);
+    return res.json(trips);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/trips');
   }
 });
 
-app.post('/api/trips', authenticateToken, async (req, res) => {
+app.post('/api/trips', authenticateToken, authorizeRoles('Fleet Manager', 'Driver'), async (req, res) => {
   const { source, destination, vehicle_id, driver_id, cargo_weight, planned_distance, revenue } = req.body;
 
-  if (!source || !destination || !vehicle_id || !driver_id || !cargo_weight || !planned_distance) {
+  if (!source || !destination || !vehicle_id || !driver_id || cargo_weight === undefined || planned_distance === undefined) {
     return res.status(400).json({ error: 'Missing required trip fields' });
   }
 
@@ -368,62 +664,71 @@ app.post('/api/trips', authenticateToken, async (req, res) => {
     const tripId = await TripService.createTrip({
       source,
       destination,
-      vehicleId: vehicle_id,
-      driverId: driver_id,
-      cargoWeight: cargo_weight,
-      plannedDistance: planned_distance,
-      revenue
+      vehicleId: Number(vehicle_id),
+      driverId: Number(driver_id),
+      cargoWeight: Number(cargo_weight),
+      plannedDistance: Number(planned_distance),
+      revenue: Number(revenue || 0)
     });
 
     const newTrip = await db.get('SELECT * FROM trips WHERE id = ?', [tripId]);
-    res.status(201).json(newTrip);
+    return res.status(201).json(newTrip);
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (error && error.isBusinessError) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+    return handleServerError(res, error, 'POST /api/trips');
   }
 });
 
-// DISPATCH TRIP
-app.put('/api/trips/:id/dispatch', authenticateToken, async (req, res) => {
+app.put('/api/trips/:id/dispatch', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
 
   try {
-    await TripService.dispatchTrip(parseInt(id));
-    res.json({ message: 'Trip dispatched successfully. Vehicle and driver status set to On Trip.' });
+    await TripService.dispatchTrip(Number(id));
+    return res.json({ message: 'Trip dispatched successfully. Vehicle and driver status set to On Trip.' });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (error && error.isBusinessError) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+    return handleServerError(res, error, 'PUT /api/trips/:id/dispatch');
   }
 });
 
-// COMPLETE TRIP
-app.put('/api/trips/:id/complete', authenticateToken, async (req, res) => {
+app.put('/api/trips/:id/complete', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   const { final_odometer, fuel_liters, fuel_cost } = req.body;
 
-  if (final_odometer === undefined) {
+  if (final_odometer === undefined || Number.isNaN(Number(final_odometer))) {
     return res.status(400).json({ error: 'Final odometer reading is required to complete the trip.' });
   }
 
   try {
-    await TripService.completeTrip(parseInt(id), {
-      finalOdometer: final_odometer,
-      fuelLiters: fuel_liters || 0,
-      fuelCost: fuel_cost || 0
+    await TripService.completeTrip(Number(id), {
+      finalOdometer: Number(final_odometer),
+      fuelLiters: Number(fuel_liters || 0),
+      fuelCost: Number(fuel_cost || 0)
     });
-    res.json({ message: 'Trip completed successfully.' });
+    return res.json({ message: 'Trip completed successfully.' });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (error && error.isBusinessError) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+    return handleServerError(res, error, 'PUT /api/trips/:id/complete');
   }
 });
 
-// CANCEL TRIP
-app.put('/api/trips/:id/cancel', authenticateToken, async (req, res) => {
+app.put('/api/trips/:id/cancel', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
 
   try {
-    await TripService.cancelTrip(parseInt(id));
-    res.json({ message: 'Trip cancelled successfully.' });
+    await TripService.cancelTrip(Number(id));
+    return res.json({ message: 'Trip cancelled successfully.' });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    if (error && error.isBusinessError) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+    return handleServerError(res, error, 'PUT /api/trips/:id/cancel');
   }
 });
 
@@ -438,9 +743,9 @@ app.get('/api/maintenance', authenticateToken, async (req, res) => {
       JOIN vehicles v ON m.vehicle_id = v.id
       ORDER BY m.id DESC
     `);
-    res.json(logs);
+    return res.json(logs);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/maintenance');
   }
 });
 
@@ -454,36 +759,30 @@ app.post('/api/maintenance', authenticateToken, authorizeRoles('Fleet Manager'),
   try {
     const db = await getDb();
     const vehicle = await db.get('SELECT * FROM vehicles WHERE id = ?', [vehicle_id]);
-    if (!vehicle) return res.status(400).json({ error: 'Vehicle not found' });
+    if (!vehicle) return res.status(404).json({ error: 'Vehicle not found' });
 
     if (vehicle.status === 'On Trip') {
       return res.status(400).json({ error: 'Cannot put a vehicle in maintenance while it is on a trip.' });
     }
 
-    await db.run('BEGIN TRANSACTION');
-    try {
-      // 1. Create Maintenance Log
-      const result = await db.run(
+    const logId = await withTransaction(async (tx) => {
+      const result = await tx.run(
         `INSERT INTO maintenance_logs (vehicle_id, description, status, cost, start_date, notes) 
          VALUES (?, ?, 'Active', ?, ?, ?)`,
         [vehicle_id, description, cost || 0, start_date, notes || '']
       );
 
-      // 2. Automatically change vehicle status to In Shop
-      await db.run("UPDATE vehicles SET status = 'In Shop' WHERE id = ?", [vehicle_id]);
+      await tx.run("UPDATE vehicles SET status = 'In Shop' WHERE id = ?", [vehicle_id]);
+      return result.lastID;
+    });
 
-      await db.run('COMMIT');
-      res.status(201).json({ id: result.lastID, message: 'Maintenance record created. Vehicle set to In Shop.' });
-    } catch (txErr) {
-      await db.run('ROLLBACK');
-      throw txErr;
-    }
+    return res.status(201).json({ id: logId, message: 'Maintenance record created. Vehicle set to In Shop.' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/maintenance');
   }
 });
 
-app.put('/api/maintenance/:id/close', authenticateToken, authorizeRoles('Fleet Manager'), async (req, res) => {
+app.put('/api/maintenance/:id/close', authenticateToken, authorizeRoles('Fleet Manager'), validatePositiveIntParam('id'), async (req, res) => {
   const { id } = req.params;
   const { cost, end_date, notes } = req.body;
 
@@ -496,41 +795,36 @@ app.put('/api/maintenance/:id/close', authenticateToken, authorizeRoles('Fleet M
     if (log.status === 'Closed') return res.status(400).json({ error: 'Maintenance record is already closed.' });
 
     const vehicle = await db.get('SELECT * FROM vehicles WHERE id = ?', [log.vehicle_id]);
+    if (!vehicle) return res.status(404).json({ error: 'Associated vehicle not found' });
 
-    await db.run('BEGIN TRANSACTION');
-    try {
-      // 1. Update Maintenance log to Closed
-      const finalCost = cost !== undefined ? cost : log.cost;
-      await db.run(
+    await withTransaction(async (tx) => {
+      const finalCost = cost !== undefined ? Number(cost) : Number(log.cost);
+      await tx.run(
         "UPDATE maintenance_logs SET status = 'Closed', cost = ?, end_date = ?, notes = ? WHERE id = ?",
         [finalCost, resolvedEndDate, notes || log.notes, id]
       );
 
-      // 2. Create an expense record for the maintenance cost
       if (finalCost > 0) {
-        await db.run(
+        await tx.run(
           `INSERT INTO expenses (vehicle_id, type, cost, date, description) 
            VALUES (?, 'Maintenance', ?, ?, ?)`,
           [log.vehicle_id, finalCost, resolvedEndDate, `Maintenance: ${log.description}`]
         );
       }
 
-      // 3. Restore vehicle status to Available (unless retired)
       const nextStatus = vehicle.status === 'Retired' ? 'Retired' : 'Available';
-      await db.run('UPDATE vehicles SET status = ? WHERE id = ?', [nextStatus, log.vehicle_id]);
+      await tx.run('UPDATE vehicles SET status = ? WHERE id = ?', [nextStatus, log.vehicle_id]);
+    });
 
-      await db.run('COMMIT');
-      res.json({ message: 'Maintenance record closed and logged as expense. Vehicle restored to Available.' });
-    } catch (txErr) {
-      await db.run('ROLLBACK');
-      throw txErr;
-    }
+    return res.json({ message: 'Maintenance record closed and logged as expense. Vehicle restored to Available.' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'PUT /api/maintenance/:id/close');
   }
 });
 
 // ---------------- FUEL & EXPENSE ROUTES ----------------
+
+const VALID_EXPENSE_TYPES = ['Tolls', 'Maintenance', 'Insurance', 'Other'];
 
 app.get('/api/expenses', authenticateToken, async (req, res) => {
   try {
@@ -547,32 +841,40 @@ app.get('/api/expenses', authenticateToken, async (req, res) => {
       JOIN vehicles v ON e.vehicle_id = v.id
       ORDER BY e.date DESC
     `);
-    res.json({ fuelLogs, generalExpenses });
+    return res.json({ fuelLogs, generalExpenses });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/expenses');
   }
 });
 
-app.post('/api/expenses', authenticateToken, async (req, res) => {
+app.post('/api/expenses', authenticateToken, authorizeRoles('Fleet Manager', 'Financial Analyst'), async (req, res) => {
   const { vehicle_id, type, cost, date, description } = req.body;
 
-  if (!vehicle_id || !type || !cost || !date) {
+  if (!vehicle_id || !type || cost === undefined || !date) {
     return res.status(400).json({ error: 'Missing required expense fields' });
+  }
+
+  if (!VALID_EXPENSE_TYPES.includes(type)) {
+    return res.status(400).json({ error: 'Invalid expense category' });
+  }
+
+  if (Number.isNaN(Number(cost)) || Number(cost) <= 0) {
+    return res.status(400).json({ error: 'Expense cost must be a positive number' });
   }
 
   try {
     const db = await getDb();
-    const vehicle = await db.get('SELECT * FROM vehicles WHERE id = ?', [vehicle_id]);
-    if (!vehicle) return res.status(400).json({ error: 'Vehicle not found' });
+    const vehicle = await db.get('SELECT id FROM vehicles WHERE id = ?', [vehicle_id]);
+    if (!vehicle) return res.status(404).json({ error: 'Vehicle not found' });
 
     await db.run(
       'INSERT INTO expenses (vehicle_id, type, cost, date, description) VALUES (?, ?, ?, ?, ?)',
-      [vehicle_id, type, cost, date, description || '']
+      [vehicle_id, type, Number(cost), date, description || '']
     );
 
-    res.status(201).json({ message: 'Expense logged successfully' });
+    return res.status(201).json({ message: 'Expense logged successfully' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/expenses');
   }
 });
 
@@ -580,60 +882,73 @@ app.post('/api/expenses', authenticateToken, async (req, res) => {
 
 app.get('/api/reports/overview', authenticateToken, async (req, res) => {
   const { type, region, status } = req.query;
-  
+
+  if (status && !VALID_VEHICLE_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Invalid vehicle status filter' });
+  }
+
   try {
     const db = await getDb();
 
-    // Base conditions — if status filter applied, use it; otherwise exclude Retired from total
-    let vehWhere      = status ? `WHERE status = '${status.replace(/'/g,"''")}'` : "WHERE status != 'Retired'";
-    let activeVehWhere = status ? `WHERE status = '${status.replace(/'/g,"''")}'` : "WHERE status = 'On Trip'";
-    let availVehWhere  = status ? `WHERE status = '${status.replace(/'/g,"''")}'` : "WHERE status = 'Available'";
-    let maintVehWhere  = status ? `WHERE status = '${status.replace(/'/g,"''")}'` : "WHERE status = 'In Shop'";
+    const typeRegionClauses = [];
+    const typeRegionParams = [];
+    const tripClauses = [];
 
-    let activeTripsWhere = "WHERE t.status = 'Dispatched'";
-    let pendingTripsWhere = "WHERE t.status = 'Draft'";
-    let completedTripsWhere = "WHERE t.status = 'Completed'";
-    
-    const params = [];
     if (type) {
-      vehWhere += " AND type = ?";
-      activeVehWhere += " AND type = ?";
-      availVehWhere += " AND type = ?";
-      maintVehWhere += " AND type = ?";
-      activeTripsWhere += " AND v.type = ?";
-      pendingTripsWhere += " AND v.type = ?";
-      completedTripsWhere += " AND v.type = ?";
-      params.push(type);
+      typeRegionClauses.push('type = ?');
+      tripClauses.push('v.type = ?');
+      typeRegionParams.push(type);
     }
-    
     if (region) {
-      vehWhere += " AND region = ?";
-      activeVehWhere += " AND region = ?";
-      availVehWhere += " AND region = ?";
-      maintVehWhere += " AND region = ?";
-      activeTripsWhere += " AND v.region = ?";
-      pendingTripsWhere += " AND v.region = ?";
-      completedTripsWhere += " AND v.region = ?";
-      params.push(region);
+      typeRegionClauses.push('region = ?');
+      tripClauses.push('v.region = ?');
+      typeRegionParams.push(region);
     }
 
-    const activeVehicles = await db.get(`SELECT COUNT(*) as count FROM vehicles ${activeVehWhere}`, params);
-    const availableVehicles = await db.get(`SELECT COUNT(*) as count FROM vehicles ${availVehWhere}`, params);
-    const maintenanceVehicles = await db.get(`SELECT COUNT(*) as count FROM vehicles ${maintVehWhere}`, params);
-    const totalVehicles = await db.get(`SELECT COUNT(*) as count FROM vehicles ${vehWhere}`, params);
+    const buildVehicleQuery = (defaultStatusClause) => {
+      const clauses = [];
+      const params = [];
+      if (status) {
+        clauses.push('status = ?');
+        params.push(status);
+      } else {
+        clauses.push(defaultStatusClause);
+      }
+      clauses.push(...typeRegionClauses);
+      params.push(...typeRegionParams);
+      return {
+        sql: `SELECT COUNT(*) as count FROM vehicles WHERE ${clauses.join(' AND ')}`,
+        params
+      };
+    };
 
-    const activeTrips = await db.get(`
-      SELECT COUNT(*) as count FROM trips t 
-      JOIN vehicles v ON t.vehicle_id = v.id 
-      ${activeTripsWhere}`, params);
-      
-    const pendingTrips = await db.get(`
-      SELECT COUNT(*) as count FROM trips t 
-      JOIN vehicles v ON t.vehicle_id = v.id 
-      ${pendingTripsWhere}`, params);
+    const qTotal = buildVehicleQuery("status != 'Retired'");
+    const qActive = buildVehicleQuery("status = 'On Trip'");
+    const qAvail = buildVehicleQuery("status = 'Available'");
+    const qMaint = buildVehicleQuery("status = 'In Shop'");
 
-    // Drivers on duty (filtered by assigned dispatched vehicles type/region if filters are applied)
-    let driversQuery = `SELECT COUNT(*) as count FROM drivers WHERE status IN ('Available', 'On Trip')`;
+    const activeVehicles = await db.get(qActive.sql, qActive.params);
+    const availableVehicles = await db.get(qAvail.sql, qAvail.params);
+    const maintenanceVehicles = await db.get(qMaint.sql, qMaint.params);
+    const totalVehicles = await db.get(qTotal.sql, qTotal.params);
+
+    const tripSuffix = tripClauses.length ? ` AND ${tripClauses.join(' AND ')}` : '';
+
+    const activeTrips = await db.get(
+      `SELECT COUNT(*) as count FROM trips t
+       JOIN vehicles v ON t.vehicle_id = v.id
+       WHERE t.status = 'Dispatched'${tripSuffix}`,
+      typeRegionParams
+    );
+
+    const pendingTrips = await db.get(
+      `SELECT COUNT(*) as count FROM trips t
+       JOIN vehicles v ON t.vehicle_id = v.id
+       WHERE t.status = 'Draft'${tripSuffix}`,
+      typeRegionParams
+    );
+
+    let driversQuery = "SELECT COUNT(*) as count FROM drivers WHERE status IN ('Available', 'On Trip')";
     const driverParams = [];
     if (type || region) {
       driversQuery = `
@@ -643,156 +958,243 @@ app.get('/api/reports/overview', authenticateToken, async (req, res) => {
         WHERE d.status IN ('Available', 'On Trip')
       `;
       if (type) {
-        driversQuery += " AND (v.type = ? OR v.type IS NULL)";
+        driversQuery += ' AND (v.type = ? OR v.type IS NULL)';
         driverParams.push(type);
       }
       if (region) {
-        driversQuery += " AND (v.region = ? OR v.region IS NULL)";
+        driversQuery += ' AND (v.region = ? OR v.region IS NULL)';
         driverParams.push(region);
       }
     }
     const driversOnDuty = await db.get(driversQuery, driverParams);
 
-    const utilization = totalVehicles.count > 0 
-      ? Math.round((activeVehicles.count / totalVehicles.count) * 100) 
-      : 0;
+    const activeCount = Number(activeVehicles.count || 0);
+    const totalCount = Number(totalVehicles.count || 0);
+    const utilization = totalCount > 0 ? Math.round((activeCount / totalCount) * 100) : 0;
 
-    res.json({
-      activeVehicles: activeVehicles.count,
-      availableVehicles: availableVehicles.count,
-      maintenanceVehicles: maintenanceVehicles.count,
-      activeTrips: activeTrips.count,
-      pendingTrips: pendingTrips.count,
-      driversOnDuty: driversOnDuty.count,
+    return res.json({
+      activeVehicles: activeCount,
+      availableVehicles: Number(availableVehicles.count || 0),
+      maintenanceVehicles: Number(maintenanceVehicles.count || 0),
+      activeTrips: Number(activeTrips.count || 0),
+      pendingTrips: Number(pendingTrips.count || 0),
+      driversOnDuty: Number(driversOnDuty.count || 0),
       fleetUtilization: utilization
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/reports/overview');
   }
 });
+
+const REPORT_DETAIL_SQL = `
+  SELECT
+    v.id,
+    v.registration_number,
+    v.name_model,
+    v.type,
+    v.acquisition_cost,
+    v.odometer,
+    COALESCE(f.total_liters, 0) AS totalFuelLiters,
+    COALESCE(f.total_fuel_cost, 0) AS totalFuelCost,
+    COALESCE(e.total_expense_cost, 0) AS totalMaintenanceCost,
+    COALESCE(t.total_distance, 0) AS totalDistance,
+    COALESCE(t.total_revenue, 0) AS totalRevenue
+  FROM vehicles v
+  LEFT JOIN (
+    SELECT vehicle_id, SUM(liters) AS total_liters, SUM(cost) AS total_fuel_cost
+    FROM fuel_logs
+    GROUP BY vehicle_id
+  ) f ON f.vehicle_id = v.id
+  LEFT JOIN (
+    SELECT vehicle_id, SUM(cost) AS total_expense_cost
+    FROM expenses
+    GROUP BY vehicle_id
+  ) e ON e.vehicle_id = v.id
+  LEFT JOIN (
+    SELECT vehicle_id, SUM(planned_distance) AS total_distance, SUM(revenue) AS total_revenue
+    FROM trips
+    WHERE status = 'Completed'
+    GROUP BY vehicle_id
+  ) t ON t.vehicle_id = v.id
+  ORDER BY v.id ASC
+`;
+
+function mapVehicleReportRow(v) {
+  const totalFuelCost = Number(v.totalFuelCost || 0);
+  const totalFuelLiters = Number(v.totalFuelLiters || 0);
+  const totalMaintenanceCost = Number(v.totalMaintenanceCost || 0);
+  const totalRevenue = Number(v.totalRevenue || 0);
+  const totalDistance = Number(v.totalDistance || 0);
+  const acqCost = Number(v.acquisition_cost || 0);
+
+  const totalOpCost = totalFuelCost + totalMaintenanceCost;
+  const fuelEfficiency = totalFuelLiters > 0 ? (totalDistance / totalFuelLiters).toFixed(2) : 0;
+  const roi = acqCost > 0 ? ((totalRevenue - totalOpCost) / acqCost).toFixed(4) : 0;
+
+  return {
+    id: v.id,
+    registration_number: v.registration_number,
+    name_model: v.name_model,
+    type: v.type,
+    acquisition_cost: acqCost,
+    odometer: Number(v.odometer || 0),
+    totalDistance,
+    totalFuelLiters,
+    totalFuelCost,
+    totalMaintenanceCost,
+    totalOpCost,
+    totalRevenue,
+    fuelEfficiency,
+    roi
+  };
+}
 
 app.get('/api/reports/detail', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-
-    // Fetch vehicles and sum fuel / maintenance expenses
-    const vehicles = await db.all('SELECT * FROM vehicles');
-    const reports = [];
-
-    for (const v of vehicles) {
-      // Sum fuel costs
-      const fuel = await db.get('SELECT SUM(liters) as liters, SUM(cost) as cost FROM fuel_logs WHERE vehicle_id = ?', [v.id]);
-      // Sum maintenance & general expenses
-      const expense = await db.get('SELECT SUM(cost) as cost FROM expenses WHERE vehicle_id = ?', [v.id]);
-      // Sum trip distance & revenue
-      const trips = await db.get("SELECT SUM(planned_distance) as distance, SUM(revenue) as revenue FROM trips WHERE vehicle_id = ? AND status = 'Completed'", [v.id]);
-
-      const totalFuelCost = fuel.cost || 0;
-      const totalFuelLiters = fuel.liters || 0;
-      const totalMaintenanceCost = expense.cost || 0;
-      const totalRevenue = trips.revenue || 0;
-      const totalDistance = trips.distance || 0;
-
-      const totalOpCost = totalFuelCost + totalMaintenanceCost;
-      const fuelEfficiency = totalFuelLiters > 0 ? (totalDistance / totalFuelLiters).toFixed(2) : 0;
-      
-      const roi = v.acquisition_cost > 0 
-        ? ((totalRevenue - totalOpCost) / v.acquisition_cost).toFixed(4)
-        : 0;
-
-      reports.push({
-        id: v.id,
-        registration_number: v.registration_number,
-        name_model: v.name_model,
-        type: v.type,
-        acquisition_cost: v.acquisition_cost,
-        odometer: v.odometer,
-        totalDistance,
-        totalFuelLiters,
-        totalFuelCost,
-        totalMaintenanceCost,
-        totalOpCost,
-        totalRevenue,
-        fuelEfficiency,
-        roi
-      });
-    }
-
-    res.json(reports);
+    const rows = await db.all(REPORT_DETAIL_SQL);
+    return res.json(rows.map(mapVehicleReportRow));
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/reports/detail');
   }
 });
 
-// CSV Export
 app.get('/api/reports/export', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-    const vehicles = await db.all('SELECT * FROM vehicles');
-    
+    const rows = await db.all(REPORT_DETAIL_SQL);
+
     let csv = 'Registration Number,Model/Name,Type,Odometer (km),Acquisition Cost,Total Distance (km),Total Fuel Cost,Total Maintenance Cost,Total Revenue,Total Op Cost,ROI\n';
 
-    for (const v of vehicles) {
-      const fuel = await db.get('SELECT SUM(cost) as cost FROM fuel_logs WHERE vehicle_id = ?', [v.id]);
-      const expense = await db.get('SELECT SUM(cost) as cost FROM expenses WHERE vehicle_id = ?', [v.id]);
-      const trips = await db.get("SELECT SUM(planned_distance) as distance, SUM(revenue) as revenue FROM trips WHERE vehicle_id = ? AND status = 'Completed'", [v.id]);
-
-      const totalFuel = fuel.cost || 0;
-      const totalMaint = expense.cost || 0;
-      const totalRev = trips.revenue || 0;
-      const totalDist = trips.distance || 0;
-      const opCost = totalFuel + totalMaint;
-      const roi = v.acquisition_cost > 0 ? ((totalRev - opCost) / v.acquisition_cost).toFixed(4) : 0;
-
-      csv += `"${v.registration_number}","${v.name_model}","${v.type}",${v.odometer},${v.acquisition_cost},${totalDist},${totalFuel},${totalMaint},${totalRev},${opCost},${roi}\n`;
+    for (const raw of rows) {
+      const r = mapVehicleReportRow(raw);
+      csv += [
+        sanitizeCsvCell(r.registration_number),
+        sanitizeCsvCell(r.name_model),
+        sanitizeCsvCell(r.type),
+        r.odometer,
+        r.acquisition_cost,
+        r.totalDistance,
+        r.totalFuelCost,
+        r.totalMaintenanceCost,
+        r.totalRevenue,
+        r.totalOpCost,
+        r.roi
+      ].join(',') + '\n';
     }
 
-    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename=transitops_fleet_report.csv');
-    res.status(200).send(csv);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(200).send(csv);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'GET /api/reports/export');
   }
 });
 
-// Serve uploaded vehicle documents
-app.use('/uploads', authenticateToken, express.static(path.join(__dirname, '../uploads')));
+// -------- VEHICLE DOCUMENTS ROUTES (AUTHENTICATED & PATH-CONTAINED) --------
 
-// -------- VEHICLE DOCUMENTS ROUTES --------
-
-// List documents for a vehicle
-app.get('/api/vehicles/:id/documents', authenticateToken, (req, res) => {
+app.get('/api/vehicles/:id/documents', authenticateToken, validatePositiveIntParam('id'), async (req, res) => {
   const vehicleId = req.params.id;
-  const files = fs.readdirSync(uploadDir)
-    .filter(f => f.startsWith(`vehicle-${vehicleId}-`))
-    .map(f => ({ name: f.replace(/^vehicle-\d+-\d+-(.*)$/, (_, orig) => orig.replace(/^\d+-/, '')), filename: f, url: `/uploads/${f}` }));
-  res.json(files);
+  try {
+    const db = await getDb();
+    const vehicle = await db.get('SELECT id FROM vehicles WHERE id = ?', [vehicleId]);
+    if (!vehicle) return res.status(404).json({ error: 'Vehicle not found' });
+
+    const files = fs.readdirSync(uploadDir)
+      .filter((f) => isSafeStoredFilename(f, vehicleId))
+      .map((f) => ({
+        name: f.replace(/^vehicle-\d+-\d+-[a-f0-9]+-(.*)$/, '$1').replace(/^vehicle-\d+-\d+-(.*)$/, '$1'),
+        filename: f,
+        url: `/api/vehicles/${vehicleId}/documents/${encodeURIComponent(f)}/download`
+      }));
+    return res.json(files);
+  } catch (error) {
+    return handleServerError(res, error, 'GET /api/vehicles/:id/documents');
+  }
 });
 
-// Upload document for a vehicle
-app.post('/api/vehicles/:id/documents', authenticateToken, upload.single('document'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  res.json({ message: 'Document uploaded successfully', filename: req.file.filename, url: `/uploads/${req.file.filename}` });
+app.get('/api/vehicles/:id/documents/:filename/download', authenticateToken, validatePositiveIntParam('id'), async (req, res) => {
+  const vehicleId = req.params.id;
+  const filename = req.params.filename;
+
+  if (!isSafeStoredFilename(filename, vehicleId)) {
+    return res.status(400).json({ error: 'Invalid document filename' });
+  }
+
+  const resolvedPath = path.resolve(uploadDir, filename);
+  if (!fs.existsSync(resolvedPath)) {
+    return res.status(404).json({ error: 'File not found' });
+  }
+
+  const downloadName = filename.replace(/^vehicle-\d+-\d+-[a-f0-9]+-(.*)$/, '$1');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.download(filename, downloadName, { root: uploadDir });
 });
 
-// Delete a vehicle document
-app.delete('/api/vehicles/:id/documents/:filename', authenticateToken, (req, res) => {
-  const filePath = path.join(uploadDir, req.params.filename);
-  if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found' });
-  fs.unlinkSync(filePath);
-  res.json({ message: 'Document deleted' });
-});
+app.post(
+  '/api/vehicles/:id/documents',
+  authenticateToken,
+  authorizeRoles('Fleet Manager'),
+  validatePositiveIntParam('id'),
+  upload.single('document'),
+  async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+    const vehicleId = req.params.id;
+
+    try {
+      const db = await getDb();
+      const vehicle = await db.get('SELECT id FROM vehicles WHERE id = ?', [vehicleId]);
+      if (!vehicle) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(404).json({ error: 'Vehicle not found' });
+      }
+
+      return res.json({
+        message: 'Document uploaded successfully',
+        filename: req.file.filename,
+        url: `/api/vehicles/${vehicleId}/documents/${encodeURIComponent(req.file.filename)}/download`
+      });
+    } catch (error) {
+      fs.unlink(req.file.path, () => {});
+      return handleServerError(res, error, 'POST /api/vehicles/:id/documents');
+    }
+  }
+);
+
+app.delete(
+  '/api/vehicles/:id/documents/:filename',
+  authenticateToken,
+  authorizeRoles('Fleet Manager'),
+  validatePositiveIntParam('id'),
+  (req, res) => {
+    const vehicleId = req.params.id;
+    const filename = req.params.filename;
+
+    if (!isSafeStoredFilename(filename, vehicleId)) {
+      return res.status(400).json({ error: 'Invalid document path or vehicle mismatch' });
+    }
+
+    const resolvedPath = path.resolve(uploadDir, filename);
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+
+    fs.unlinkSync(resolvedPath);
+    return res.json({ message: 'Document deleted' });
+  }
+);
 
 // -------- EMAIL REMINDER ROUTE --------
-app.post('/api/drivers/send-reminders', authenticateToken, async (req, res) => {
+
+app.post('/api/drivers/send-reminders', authenticateToken, authorizeRoles('Fleet Manager', 'Safety Officer'), async (req, res) => {
   try {
     const db = await getDb();
     const today = new Date().toISOString().split('T')[0];
     const thirtyDays = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
-    // Find drivers with expired or expiring licenses
     const drivers = await db.all(
-      `SELECT * FROM drivers WHERE license_expiry_date <= ? ORDER BY license_expiry_date ASC`,
+      'SELECT * FROM drivers WHERE license_expiry_date <= ? ORDER BY license_expiry_date ASC',
       [thirtyDays]
     );
 
@@ -800,52 +1202,111 @@ app.post('/api/drivers/send-reminders', authenticateToken, async (req, res) => {
       return res.json({ message: 'No expiring licenses found. All drivers are compliant!', sent: 0 });
     }
 
-    // Create Ethereal test account (fake SMTP — works without real email config)
-    const testAccount = await nodemailer.createTestAccount();
-    const transporter = nodemailer.createTransport({
-      host: 'smtp.ethereal.email',
-      port: 587,
-      secure: false,
-      auth: { user: testAccount.user, pass: testAccount.pass }
-    });
+    const driverSummaries = drivers.map((d) => ({
+      name: d.name,
+      license: d.license_number,
+      expiry: d.license_expiry_date,
+      expired: d.license_expiry_date < today
+    }));
 
-    const reminderList = drivers.map(d => {
+    const reminderList = drivers.map((d) => {
       const expired = d.license_expiry_date < today;
       return `• ${d.name} (${d.license_number}) — License ${expired ? 'EXPIRED' : 'expiring'} on ${d.license_expiry_date}`;
     }).join('\n');
 
-    const info = await transporter.sendMail({
-      from: '"TransitOps Safety" <safety@transitops.com>',
-      to: 'fleet-manager@transitops.com',
-      subject: `⚠️ TransitOps: ${drivers.length} Driver License Alert(s)`,
-      text: `Dear Fleet Manager,\n\nThe following drivers require immediate attention:\n\n${reminderList}\n\nPlease ensure renewals are processed promptly.\n\nRegards,\nTransitOps Safety System`,
-      html: `<h2>⚠️ Driver License Alerts</h2><p>The following drivers require immediate attention:</p><ul>${drivers.map(d => `<li><strong>${d.name}</strong> (${d.license_number}) — ${d.license_expiry_date < today ? '<span style="color:red">EXPIRED</span>' : 'Expiring'} on ${d.license_expiry_date}</li>`).join('')}</ul><br><p>Regards,<br><strong>TransitOps Safety System</strong></p>`
-    });
+    if (NODE_ENV === 'test' || process.env.DISABLE_ETHEREAL === 'true') {
+      return res.json({
+        message: `Reminders prepared for ${drivers.length} driver(s) (offline preview mode).`,
+        sent: drivers.length,
+        deliveryMode: 'offline-preview',
+        drivers: driverSummaries,
+        previewUrl: null
+      });
+    }
 
-    res.json({
-      message: `Reminders sent for ${drivers.length} driver(s)!`,
-      sent: drivers.length,
-      drivers: drivers.map(d => ({ name: d.name, license: d.license_number, expiry: d.license_expiry_date, expired: d.license_expiry_date < today })),
-      previewUrl: nodemailer.getTestMessageUrl(info) // Ethereal preview link
-    });
+    try {
+      const testAccount = await nodemailer.createTestAccount();
+      const transporter = nodemailer.createTransport({
+        host: 'smtp.ethereal.email',
+        port: 587,
+        secure: false,
+        auth: { user: testAccount.user, pass: testAccount.pass }
+      });
+
+      const info = await transporter.sendMail({
+        from: '"TransitOps Safety" <safety@transitops.com>',
+        to: 'fleet-manager@transitops.com',
+        subject: `TransitOps: ${drivers.length} Driver License Alert(s)`,
+        text: `Dear Fleet Manager,\n\nThe following drivers require immediate attention:\n\n${reminderList}\n\nPlease ensure renewals are processed promptly.\n\nRegards,\nTransitOps Safety System`,
+        html: `<h2>Driver License Alerts</h2><p>The following drivers require immediate attention:</p><ul>${drivers.map((d) => `<li><strong>${d.name}</strong> (${d.license_number}) — ${d.license_expiry_date < today ? '<span style="color:red">EXPIRED</span>' : 'Expiring'} on ${d.license_expiry_date}</li>`).join('')}</ul>`
+      });
+
+      return res.json({
+        message: `Reminders sent for ${drivers.length} driver(s)!`,
+        sent: drivers.length,
+        deliveryMode: 'ethereal',
+        drivers: driverSummaries,
+        previewUrl: nodemailer.getTestMessageUrl(info) || null
+      });
+    } catch (smtpErr) {
+      console.warn('[POST /api/drivers/send-reminders] Ethereal SMTP unreachable, returning offline preview:', smtpErr.message);
+      return res.json({
+        message: `Reminders prepared for ${drivers.length} driver(s) (offline preview mode).`,
+        sent: drivers.length,
+        deliveryMode: 'offline-preview',
+        drivers: driverSummaries,
+        previewUrl: null
+      });
+    }
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleServerError(res, error, 'POST /api/drivers/send-reminders');
   }
 });
 
-// Catch-all route to serve SPA
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '../frontend/index.html'));
+// Express 5-safe API 404 & SPA fallback middleware
+app.use((req, res) => {
+  if (req.path.startsWith('/api/') || req.path === '/api') {
+    return res.status(404).json({ error: 'API endpoint not found' });
+  }
+  if (req.method === 'GET') {
+    return res.sendFile('index.html', { root: path.join(__dirname, '../frontend') });
+  }
+  return res.status(404).json({ error: 'Not found' });
+});
+
+// Global error handler (Multer, CORS, malformed JSON, unexpected errors)
+app.use((err, req, res, next) => {
+  if (err && (err instanceof multer.MulterError || err.code === 'INVALID_FILE_TYPE')) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON payload' });
+  }
+  if (err && err.status === 403) {
+    return res.status(403).json({ error: err.message });
+  }
+  return handleServerError(res, err, 'UnhandledExpressError');
 });
 
 // Server Initialization
-(async () => {
-  try {
-    await initDb();
-    app.listen(PORT, () => {
-      console.log(`TransitOps server running on http://localhost:${PORT}`);
-    });
-  } catch (error) {
-    console.error('Failed to initialize database/server:', error);
-  }
-})();
+if (require.main === module) {
+  (async () => {
+    try {
+      await initDb();
+      app.listen(PORT, () => {
+        console.log(`TransitOps server running on http://localhost:${PORT}`);
+      });
+    } catch (error) {
+      console.error('Failed to initialize database/server:', error);
+      process.exit(1);
+    }
+  })();
+}
+
+module.exports = {
+  app,
+  initDb,
+  sanitizeFilename,
+  sanitizeCsvCell,
+  isSafeStoredFilename
+};

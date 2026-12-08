@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: transitops-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --prefix backend
+    startCommand: node backend/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_DIALECT
+        value: mysql
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: transitops_db
+      - key: MYSQL_SSL_MODE
+        value: REQUIRED
+      - key: MYSQL_SSL_CA
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
+      - key: ALLOW_OPEN_MANAGER_REGISTRATION
+        value: "false"
+      - key: MANAGER_INVITE_CODE
+        sync: false

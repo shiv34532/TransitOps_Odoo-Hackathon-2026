@@ -54,6 +54,29 @@ function shakeElement(element) {
   }, { once: true });
 }
 
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeHttpUrl(value) {
+  if (!value) return '';
+  try {
+    const parsed = new URL(String(value), window.location.origin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 function formatCurrency(value) {
   const amount = Number(value || 0);
   return `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -140,6 +163,20 @@ loginForm.addEventListener('submit', async (e) => {
 });
 
 // Handle Register Form Submit
+const registerInviteGroup = document.getElementById('register-invite-group');
+const registerInviteCode = document.getElementById('register-invite-code');
+if (registerRole && registerInviteGroup) {
+  const syncInviteVisibility = () => {
+    if (registerRole.value === 'Fleet Manager') {
+      registerInviteGroup.classList.remove('hidden');
+    } else {
+      registerInviteGroup.classList.add('hidden');
+    }
+  };
+  registerRole.addEventListener('change', syncInviteVisibility);
+  syncInviteVisibility();
+}
+
 registerForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   registerErrorAlert.classList.add('hidden');
@@ -148,6 +185,7 @@ registerForm.addEventListener('submit', async (e) => {
   const email = registerEmail.value.trim();
   const password = registerPassword.value;
   const role = registerRole.value;
+  const invite_code = registerInviteCode ? registerInviteCode.value.trim() : '';
 
   if (!name || !email || !password || !role) {
     shakeElement(registerForm);
@@ -160,7 +198,7 @@ registerForm.addEventListener('submit', async (e) => {
     const res = await fetch(`${API_BASE}/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password, role })
+      body: JSON.stringify({ name, email, password, role, ...(invite_code ? { invite_code } : {}) })
     });
 
     const data = await res.json();
@@ -186,7 +224,7 @@ registerForm.addEventListener('submit', async (e) => {
 });
 
 // Quick Login Helper
-window.quickLogin = function(role) {
+function quickLogin(role) {
   const credentials = {
     manager: { email: 'manager@transitops.com', pass: 'manager123' },
     safety: { email: 'safety@transitops.com', pass: 'safety123' },
@@ -199,10 +237,27 @@ window.quickLogin = function(role) {
     loginPassword.value = creds.pass;
     loginForm.dispatchEvent(new Event('submit'));
   }
-};
+}
+window.quickLogin = quickLogin;
 
-// Handle Logout
-btnLogout.addEventListener('click', () => {
+document.querySelectorAll('[data-quick-login]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    quickLogin(btn.getAttribute('data-quick-login'));
+  });
+});
+
+// Handle Logout (revoke JWT session server-side before clearing local state)
+btnLogout.addEventListener('click', async () => {
+  if (state.token) {
+    try {
+      await fetch(`${API_BASE}/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+    } catch {
+      // Ignore network errors so user can always log out locally
+    }
+  }
   state.token = null;
   state.user = null;
   localStorage.removeItem('transitops_token');
@@ -354,7 +409,7 @@ function updateUserUI() {
   // Update welcome dashboard greeting based on role
   const welcomeEl = document.getElementById('welcome-message');
   if (welcomeEl) {
-    welcomeEl.innerHTML = `Welcome back, <strong>${state.user.name}</strong>! <span class="badge ${perms.badgeColor}" style="font-size:11px; margin-left:6px;">${role}</span>`;
+    welcomeEl.innerHTML = `Welcome back, <strong>${escapeHtml(state.user.name)}</strong>! <span class="badge ${escapeHtml(perms.badgeColor)}" style="font-size:11px; margin-left:6px;">${escapeHtml(role)}</span>`;
   }
   const welcomeSubEl = document.getElementById('welcome-sub');
   if (welcomeSubEl) {
@@ -375,14 +430,14 @@ async function authFetch(url, options = {}) {
   options.headers['Authorization'] = `Bearer ${state.token}`;
   
   const res = await fetch(url, options);
-  if (res.status === 401 || res.status === 403) {
-    // Session expired or unauthorized
+  if (res.status === 401) {
+    // Session expired, revoked, or missing auth
     state.token = null;
     state.user = null;
     localStorage.removeItem('transitops_token');
     localStorage.removeItem('transitops_user');
     checkAuth();
-    throw new Error('Session expired or access forbidden');
+    throw new Error('Session expired or invalid. Please log in again.');
   }
   return res;
 }
@@ -553,7 +608,7 @@ async function fetchDashboardStats() {
 
     // Welcome message role update
     if (state.user) {
-      document.getElementById('welcome-message').innerHTML = `Welcome back, ${state.user.name}! <span style="font-size: 11px; font-weight: 700; vertical-align: middle; margin-left: 8px;" class="badge badge-info">${state.user.role}</span>`;
+      document.getElementById('welcome-message').innerHTML = `Welcome back, ${escapeHtml(state.user.name)}! <span style="font-size: 11px; font-weight: 700; vertical-align: middle; margin-left: 8px;" class="badge badge-info">${escapeHtml(state.user.role)}</span>`;
     }
 
     // Animate KPI counters
@@ -595,21 +650,21 @@ async function loadOperationsFeed() {
     trips.forEach(t => {
       if (t.status === 'Completed') {
         activities.push({
-          text: `Trip <strong>#${t.id}</strong> (Src: ${t.source}) completed by driver ${t.driver_name}`,
+          text: `Trip <strong>#${escapeHtml(t.id)}</strong> (Src: ${escapeHtml(t.source)}) completed by driver ${escapeHtml(t.driver_name)}`,
           time: t.completed_at ? new Date(t.completed_at) : new Date(),
           icon: 'bx-check-circle',
           color: 'var(--color-success)'
         });
       } else if (t.status === 'Dispatched') {
         activities.push({
-          text: `Trip <strong>#${t.id}</strong> to ${t.destination} has been Dispatched`,
+          text: `Trip <strong>#${escapeHtml(t.id)}</strong> to ${escapeHtml(t.destination)} has been Dispatched`,
           time: new Date(),
           icon: 'bx-navigation',
           color: 'var(--color-info)'
         });
       } else if (t.status === 'Cancelled') {
         activities.push({
-          text: `Trip <strong>#${t.id}</strong> was Cancelled`,
+          text: `Trip <strong>#${escapeHtml(t.id)}</strong> was Cancelled`,
           time: new Date(),
           icon: 'bx-x-circle',
           color: 'var(--color-danger)'
@@ -621,14 +676,14 @@ async function loadOperationsFeed() {
     maints.forEach(m => {
       if (m.status === 'Active') {
         activities.push({
-          text: `Vehicle <strong>${m.vehicle_reg}</strong> entered repair shop: "${m.description}"`,
+          text: `Vehicle <strong>${escapeHtml(m.vehicle_reg)}</strong> entered repair shop: "${escapeHtml(m.description)}"`,
           time: new Date(m.start_date),
           icon: 'bx-wrench',
           color: 'var(--color-warning)'
         });
       } else if (m.status === 'Closed') {
         activities.push({
-          text: `Vehicle <strong>${m.vehicle_reg}</strong> maintenance order closed. Expense filed.`,
+          text: `Vehicle <strong>${escapeHtml(m.vehicle_reg)}</strong> maintenance order closed. Expense filed.`,
           time: new Date(m.end_date || m.start_date),
           icon: 'bx-check-square',
           color: 'var(--color-success)'
@@ -876,7 +931,7 @@ async function loadSafetyAlerts() {
         alertsBox.innerHTML += `
           <div class="alert-item danger">
             <i class="bx bx-error alert-item-icon"></i>
-            <div class="alert-item-text">Driver <strong>${d.name}</strong>'s license is EXPIRED (Expiry: ${d.license_expiry_date}).</div>
+            <div class="alert-item-text">Driver <strong>${escapeHtml(d.name)}</strong>'s license is EXPIRED (Expiry: ${escapeHtml(d.license_expiry_date)}).</div>
           </div>
         `;
       } else if (d.license_expiry_date <= thirtyDaysStr) {
@@ -884,7 +939,7 @@ async function loadSafetyAlerts() {
         alertsBox.innerHTML += `
           <div class="alert-item warning">
             <i class="bx bx-time-five alert-item-icon"></i>
-            <div class="alert-item-text">Driver <strong>${d.name}</strong>'s license expires soon (Expiry: ${d.license_expiry_date}).</div>
+            <div class="alert-item-text">Driver <strong>${escapeHtml(d.name)}</strong>'s license expires soon (Expiry: ${escapeHtml(d.license_expiry_date)}).</div>
           </div>
         `;
       }
@@ -894,7 +949,7 @@ async function loadSafetyAlerts() {
         alertsBox.innerHTML += `
           <div class="alert-item warning">
             <i class="bx bx-shield-quarter alert-item-icon"></i>
-            <div class="alert-item-text">Driver <strong>${d.name}</strong> has a low safety score (${d.safety_score}/100).</div>
+            <div class="alert-item-text">Driver <strong>${escapeHtml(d.name)}</strong> has a low safety score (${escapeHtml(d.safety_score)}/100).</div>
           </div>
         `;
       }
@@ -907,7 +962,7 @@ async function loadSafetyAlerts() {
         alertsBox.innerHTML += `
           <div class="alert-item warning">
             <i class="bx bx-wrench alert-item-icon"></i>
-            <div class="alert-item-text">Vehicle <strong>${v.registration_number}</strong> (${v.name_model}) odometer exceeds 50k km. Schedule maintenance soon.</div>
+            <div class="alert-item-text">Vehicle <strong>${escapeHtml(v.registration_number)}</strong> (${escapeHtml(v.name_model)}) odometer exceeds 50k km. Schedule maintenance soon.</div>
           </div>
         `;
       }
@@ -950,17 +1005,19 @@ function renderVehicles() {
     if (v.status === 'In Shop') statusClass = 'badge-warning';
     if (v.status === 'Retired') statusClass = 'badge-danger';
 
-    const managerActions = state.user.role === 'Fleet Manager' ? `
-        <a class="btn-row-action edit" onclick="openVehicleModal(${v.id})" title="Edit Vehicle"><i class="bx bx-edit-alt"></i></a>
-        <a class="btn-row-action delete" onclick="deleteVehicle(${v.id})" title="Delete Vehicle"><i class="bx bx-trash"></i></a>` : '';
+    const vehId = Number(v.id);
+    const canEdit = state.permissions?.canEditVehicle;
+    const canDelete = state.permissions?.canDeleteVehicle;
+    const managerActions = `
+        ${canEdit ? `<button type="button" class="btn-row-action edit" data-action="edit-vehicle" data-id="${vehId}" title="Edit Vehicle"><i class="bx bx-edit-alt"></i></button>` : ''}
+        ${canDelete ? `<button type="button" class="btn-row-action delete" data-action="delete-vehicle" data-id="${vehId}" title="Delete Vehicle"><i class="bx bx-trash"></i></button>` : ''}`;
 
     const actionHtml = `
       <td class="row-actions">
-        <a class="btn-row-action" onclick="openDocumentModal(${v.id}, '${v.name_model}')" title="Vehicle Documents" style="color:var(--color-primary);"><i class="bx bx-folder-open"></i></a>
+        <button type="button" class="btn-row-action" data-action="docs-vehicle" data-id="${vehId}" data-name="${escapeHtml(v.name_model)}" title="Vehicle Documents" style="color:var(--color-primary);"><i class="bx bx-folder-open"></i></button>
         ${managerActions}
       </td>
     `;
-
 
     let iconSrc = 'assets/van.png';
     if (v.type === 'Truck') iconSrc = 'assets/truck.png';
@@ -968,24 +1025,34 @@ function renderVehicles() {
 
     tbody.innerHTML += `
       <tr>
-        <td><strong>${v.registration_number}</strong></td>
+        <td><strong>${escapeHtml(v.registration_number)}</strong></td>
         <td>
           <div style="display:flex; align-items:center; gap:8px;">
-            <img src="${iconSrc}" style="width:28px; height:28px; border-radius:4px; object-fit:cover; background:rgba(255,255,255,0.03);" alt="${v.type}">
-            <span>${v.name_model}</span>
+            <img src="${iconSrc}" style="width:28px; height:28px; border-radius:4px; object-fit:cover; background:rgba(255,255,255,0.03);" alt="${escapeHtml(v.type)}">
+            <span>${escapeHtml(v.name_model)}</span>
           </div>
         </td>
-        <td>${v.type}</td>
-        <td>${v.max_load_capacity} kg</td>
-        <td>${v.odometer} km</td>
+        <td>${escapeHtml(v.type)}</td>
+        <td>${escapeHtml(v.max_load_capacity)} kg</td>
+        <td>${escapeHtml(v.odometer)} km</td>
         <td>${formatCurrency(v.acquisition_cost)}</td>
-        <td>${v.region}</td>
-        <td><span class="badge ${statusClass}">${v.status}</span></td>
+        <td>${escapeHtml(v.region)}</td>
+        <td><span class="badge ${statusClass}">${escapeHtml(v.status)}</span></td>
         ${actionHtml}
       </tr>
     `;
   });
 }
+
+document.getElementById('tbody-vehicles').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const id = Number(btn.getAttribute('data-id'));
+  const action = btn.getAttribute('data-action');
+  if (action === 'edit-vehicle') openVehicleModal(id);
+  if (action === 'delete-vehicle') deleteVehicle(id);
+  if (action === 'docs-vehicle') openDocumentModal(id, btn.getAttribute('data-name') || '');
+});
 
 document.getElementById('search-vehicles').addEventListener('input', renderVehicles);
 
@@ -1111,28 +1178,39 @@ function renderDrivers() {
       licenseStatusBadge = '<span class="badge badge-warning">Expiring Soon</span>';
     }
 
-    const isAuthorized = state.user.role === 'Fleet Manager' || state.user.role === 'Safety Officer';
-    const actionHtml = isAuthorized ? `
+    const driverId = Number(d.id);
+    const canEdit = state.permissions?.canEditDriver;
+    const canDelete = state.permissions?.canDeleteDriver;
+    const actionHtml = (canEdit || canDelete) ? `
       <td class="row-actions">
-        <a class="btn-row-action edit" onclick="openDriverModal(${d.id})" title="Edit"><i class="bx bx-edit-alt"></i></a>
-        <a class="btn-row-action delete" onclick="deleteDriver(${d.id})" title="Delete"><i class="bx bx-trash"></i></a>
+        ${canEdit ? `<button type="button" class="btn-row-action edit" data-action="edit-driver" data-id="${driverId}" title="Edit"><i class="bx bx-edit-alt"></i></button>` : ''}
+        ${canDelete ? `<button type="button" class="btn-row-action delete" data-action="delete-driver" data-id="${driverId}" title="Delete"><i class="bx bx-trash"></i></button>` : ''}
       </td>
     ` : '';
 
     tbody.innerHTML += `
       <tr>
-        <td><strong>${d.name}</strong></td>
-        <td>${d.license_number}</td>
-        <td>${d.license_category}</td>
-        <td>${d.license_expiry_date} ${licenseStatusBadge}</td>
-        <td>${d.contact_number}</td>
-        <td>${d.safety_score}/100</td>
-        <td><span class="badge ${statusClass}">${d.status}</span></td>
+        <td><strong>${escapeHtml(d.name)}</strong></td>
+        <td>${escapeHtml(d.license_number)}</td>
+        <td>${escapeHtml(d.license_category)}</td>
+        <td>${escapeHtml(d.license_expiry_date)} ${licenseStatusBadge}</td>
+        <td>${escapeHtml(d.contact_number)}</td>
+        <td>${escapeHtml(d.safety_score)}/100</td>
+        <td><span class="badge ${statusClass}">${escapeHtml(d.status)}</span></td>
         ${actionHtml}
       </tr>
     `;
   });
 }
+
+document.getElementById('tbody-drivers').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const id = Number(btn.getAttribute('data-id'));
+  const action = btn.getAttribute('data-action');
+  if (action === 'edit-driver') openDriverModal(id);
+  if (action === 'delete-driver') deleteDriver(id);
+});
 
 document.getElementById('search-drivers').addEventListener('input', renderDrivers);
 
@@ -1257,34 +1335,49 @@ function renderTrips() {
     if (t.status === 'Completed') statusClass = 'badge-success';
     if (t.status === 'Cancelled') statusClass = 'badge-danger';
 
-    // Action button logic
+    // Action button logic gated by RBAC state.permissions
+    const perms = state.permissions || {};
+    const tripId = Number(t.id);
     let actionBtn = '';
-    if (t.status === 'Draft') {
-      actionBtn = `<button class="btn btn-primary btn-sm" onclick="dispatchTrip(${t.id})"><i class="bx bx-navigation"></i> Dispatch</button>`;
+    if (t.status === 'Draft' && perms.canDispatchTrip) {
+      actionBtn = `<button type="button" class="btn btn-primary btn-sm" data-action="dispatch-trip" data-id="${tripId}"><i class="bx bx-navigation"></i> Dispatch</button>`;
     } else if (t.status === 'Dispatched') {
-      actionBtn = `
-        <div style="display:flex; gap:6px;">
-          <button class="btn btn-success btn-sm" onclick="openCompleteTripModal(${t.id})"><i class="bx bx-check-double"></i> Complete</button>
-          <button class="btn btn-danger btn-sm" onclick="cancelTrip(${t.id})"><i class="bx bx-x"></i> Cancel</button>
-        </div>
-      `;
+      const completeBtn = perms.canCompleteTrip
+        ? `<button type="button" class="btn btn-success btn-sm" data-action="complete-trip" data-id="${tripId}"><i class="bx bx-check-double"></i> Complete</button>`
+        : '';
+      const cancelBtn = perms.canCancelTrip
+        ? `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-trip" data-id="${tripId}"><i class="bx bx-x"></i> Cancel</button>`
+        : '';
+      if (completeBtn || cancelBtn) {
+        actionBtn = `<div style="display:flex; gap:6px;">${completeBtn}${cancelBtn}</div>`;
+      }
     }
 
     tbody.innerHTML += `
       <tr>
-        <td>#${t.id}</td>
-        <td><strong>${t.source} &rarr; ${t.destination}</strong></td>
-        <td>${t.vehicle_name} (${t.vehicle_reg})</td>
-        <td>${t.driver_name}</td>
-        <td>${t.cargo_weight} kg</td>
-        <td>${t.planned_distance} km</td>
+        <td>#${tripId}</td>
+        <td><strong>${escapeHtml(t.source)} &rarr; ${escapeHtml(t.destination)}</strong></td>
+        <td>${escapeHtml(t.vehicle_name)} (${escapeHtml(t.vehicle_reg)})</td>
+        <td>${escapeHtml(t.driver_name)}</td>
+        <td>${escapeHtml(t.cargo_weight)} kg</td>
+        <td>${escapeHtml(t.planned_distance)} km</td>
         <td>${formatCurrency(t.revenue)}</td>
-        <td><span class="badge ${statusClass}">${t.status}</span></td>
+        <td><span class="badge ${statusClass}">${escapeHtml(t.status)}</span></td>
         <td>${actionBtn}</td>
       </tr>
     `;
   });
 }
+
+document.getElementById('tbody-trips').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const id = Number(btn.getAttribute('data-id'));
+  const action = btn.getAttribute('data-action');
+  if (action === 'dispatch-trip') dispatchTrip(id);
+  if (action === 'complete-trip') openCompleteTripModal(id);
+  if (action === 'cancel-trip') cancelTrip(id);
+});
 
 // Modal handling for creating trips
 const modalTrip = document.getElementById('modal-trip');
@@ -1303,8 +1396,8 @@ document.getElementById('btn-create-trip').addEventListener('click', async () =>
     const vehicles = await resVeh.json();
     selectTripVehicle.innerHTML = '<option value="">-- Choose Available Vehicle --</option>';
     vehicles.filter(v => v.status === 'Available').forEach(v => {
-      selectTripVehicle.innerHTML += `<option value="${v.id}" data-capacity="${v.max_load_capacity}">
-        ${v.name_model} (${v.registration_number}) - Capacity: ${v.max_load_capacity} kg
+      selectTripVehicle.innerHTML += `<option value="${Number(v.id)}" data-capacity="${escapeHtml(v.max_load_capacity)}">
+        ${escapeHtml(v.name_model)} (${escapeHtml(v.registration_number)}) - Capacity: ${escapeHtml(v.max_load_capacity)} kg
       </option>`;
     });
 
@@ -1314,8 +1407,8 @@ document.getElementById('btn-create-trip').addEventListener('click', async () =>
     
     const todayStr = new Date().toISOString().split('T')[0];
     drivers.filter(d => d.status === 'Available' && d.license_expiry_date >= todayStr).forEach(d => {
-      selectTripDriver.innerHTML += `<option value="${d.id}">
-        ${d.name} (${d.license_category}) - Score: ${d.safety_score}
+      selectTripDriver.innerHTML += `<option value="${Number(d.id)}">
+        ${escapeHtml(d.name)} (${escapeHtml(d.license_category)}) - Score: ${escapeHtml(d.safety_score)}
       </option>`;
     });
 
@@ -1475,23 +1568,29 @@ function renderMaintenanceLogs() {
 
   state.maintenance.forEach(log => {
     const badgeClass = log.status === 'Active' ? 'badge-warning' : 'badge-success';
-    const closeBtn = log.status === 'Active' && state.user.role === 'Fleet Manager'
-      ? `<button class="btn btn-secondary btn-sm" onclick="closeMaintenance(${log.id})"><i class="bx bx-check"></i> Close</button>`
+    const closeBtn = log.status === 'Active' && state.permissions?.canCloseMaintenance
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-action="close-maintenance" data-id="${Number(log.id)}"><i class="bx bx-check"></i> Close</button>`
       : '';
 
     tbody.innerHTML += `
       <tr>
-        <td><strong>${log.vehicle_name} (${log.vehicle_reg})</strong></td>
-        <td>${log.description}</td>
-        <td>${log.start_date}</td>
-        <td>${log.end_date || '<i>Under repair...</i>'}</td>
+        <td><strong>${escapeHtml(log.vehicle_name)} (${escapeHtml(log.vehicle_reg)})</strong></td>
+        <td>${escapeHtml(log.description)}</td>
+        <td>${escapeHtml(log.start_date)}</td>
+        <td>${log.end_date ? escapeHtml(log.end_date) : '<i>Under repair...</i>'}</td>
         <td>${formatCurrency(log.cost)}</td>
-        <td><span class="badge ${badgeClass}">${log.status}</span></td>
+        <td><span class="badge ${badgeClass}">${escapeHtml(log.status)}</span></td>
         <td>${closeBtn}</td>
       </tr>
     `;
   });
 }
+
+document.getElementById('tbody-maintenance').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="close-maintenance"]');
+  if (!btn) return;
+  closeMaintenance(Number(btn.getAttribute('data-id')));
+});
 
 // Create Maintenance Log Modal
 const modalMaint = document.getElementById('modal-maintenance');
@@ -1508,7 +1607,7 @@ document.getElementById('btn-add-maintenance').addEventListener('click', async (
     selectMaintVehicle.innerHTML = '<option value="">-- Select Vehicle --</option>';
     // Only Available vehicles can go to maintenance
     vehicles.filter(v => v.status === 'Available').forEach(v => {
-      selectMaintVehicle.innerHTML += `<option value="${v.id}">${v.name_model} (${v.registration_number})</option>`;
+      selectMaintVehicle.innerHTML += `<option value="${Number(v.id)}">${escapeHtml(v.name_model)} (${escapeHtml(v.registration_number)})</option>`;
     });
 
     modalMaint.classList.add('show');
@@ -1583,9 +1682,9 @@ function renderExpenses() {
   state.expenses.fuelLogs.forEach(f => {
     tbodyFuel.innerHTML += `
       <tr>
-        <td><strong>${f.vehicle_name} (${f.vehicle_reg})</strong></td>
-        <td>${f.date}</td>
-        <td>${f.liters} L</td>
+        <td><strong>${escapeHtml(f.vehicle_name)} (${escapeHtml(f.vehicle_reg)})</strong></td>
+        <td>${escapeHtml(f.date)}</td>
+        <td>${escapeHtml(f.liters)} L</td>
         <td>${formatCurrency(f.cost)}</td>
       </tr>
     `;
@@ -1596,11 +1695,11 @@ function renderExpenses() {
   state.expenses.generalExpenses.forEach(e => {
     tbodyExp.innerHTML += `
       <tr>
-        <td><strong>${e.vehicle_name} (${e.vehicle_reg})</strong></td>
-        <td><span class="badge badge-warning">${e.type}</span></td>
+        <td><strong>${escapeHtml(e.vehicle_name)} (${escapeHtml(e.vehicle_reg)})</strong></td>
+        <td><span class="badge badge-warning">${escapeHtml(e.type)}</span></td>
         <td>${formatCurrency(e.cost)}</td>
-        <td>${e.date}</td>
-        <td>${e.description}</td>
+        <td>${escapeHtml(e.date)}</td>
+        <td>${escapeHtml(e.description)}</td>
       </tr>
     `;
   });
@@ -1619,7 +1718,7 @@ document.getElementById('btn-add-expense').addEventListener('click', async () =>
     const vehicles = await res.json();
     selectExpenseVehicle.innerHTML = '<option value="">-- Choose Vehicle --</option>';
     vehicles.forEach(v => {
-      selectExpenseVehicle.innerHTML += `<option value="${v.id}">${v.name_model} (${v.registration_number})</option>`;
+      selectExpenseVehicle.innerHTML += `<option value="${Number(v.id)}">${escapeHtml(v.name_model)} (${escapeHtml(v.registration_number)})</option>`;
     });
     modalExpense.classList.add('show');
   } catch (err) {
@@ -1697,14 +1796,14 @@ function renderReports() {
       <tr>
         <td>
           <div style="display:flex; align-items:center; gap:8px;">
-            <img src="${iconSrc}" style="width:28px; height:28px; border-radius:4px; object-fit:cover; background:rgba(255,255,255,0.03);" alt="${r.type}">
+            <img src="${iconSrc}" style="width:28px; height:28px; border-radius:4px; object-fit:cover; background:rgba(255,255,255,0.03);" alt="${escapeHtml(r.type)}">
             <div>
-              <strong>${r.name_model || '—'}</strong>
-              <div style="font-size:11px; color:var(--text-sub);">${r.registration_number}</div>
+              <strong>${escapeHtml(r.name_model) || '—'}</strong>
+              <div style="font-size:11px; color:var(--text-sub);">${escapeHtml(r.registration_number)}</div>
             </div>
           </div>
         </td>
-        <td>${r.type}</td>
+        <td>${escapeHtml(r.type)}</td>
         <td>${dist} km</td>
         <td>${fuelL} L</td>
         <td>${formatCurrency(fuelCost)}</td>
@@ -1833,6 +1932,7 @@ document.getElementById('btn-send-reminders').addEventListener('click', async ()
   try {
     const res = await authFetch(`${API_BASE}/drivers/send-reminders`, { method: 'POST' });
     const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to send reminders');
 
     if (data.sent === 0) {
       body.innerHTML = `<div style="text-align:center; padding:24px;">
@@ -1841,33 +1941,34 @@ document.getElementById('btn-send-reminders').addEventListener('click', async ()
         <p style="color:var(--text-sub)">No expiring licenses found. Fleet is fully compliant.</p>
       </div>`;
     } else {
-      const rows = data.drivers.map(d => `
+      const rows = (data.drivers || []).map(d => `
         <div style="display:flex; align-items:center; gap:12px; padding:10px; border-radius:8px; background:var(--bg-card); margin-bottom:8px; border:1px solid var(--border-color);">
           <i class="bx ${d.expired ? 'bx-error-circle' : 'bx-alarm'}" style="font-size:22px; color:${d.expired ? 'var(--color-danger)' : 'var(--color-warning)'};"></i>
           <div>
-            <div style="font-weight:600;">${d.name}</div>
-            <div style="font-size:12px; color:var(--text-sub);">${d.license} — <span style="color:${d.expired ? 'var(--color-danger)' : 'var(--color-warning)'};">${d.expired ? '⚠️ EXPIRED' : 'Expiring'}</span> on ${d.expiry}</div>
+            <div style="font-weight:600;">${escapeHtml(d.name)}</div>
+            <div style="font-size:12px; color:var(--text-sub);">${escapeHtml(d.license)} — <span style="color:${d.expired ? 'var(--color-danger)' : 'var(--color-warning)'};">${d.expired ? '⚠️ EXPIRED' : 'Expiring'}</span> on ${escapeHtml(d.expiry)}</div>
           </div>
         </div>`).join('');
 
-      const previewLink = data.previewUrl
+      const safePreview = safeHttpUrl(data.previewUrl);
+      const previewLink = safePreview
         ? `<div style="margin-top:12px; padding:10px; background:rgba(99,102,241,0.08); border-radius:8px; font-size:12px;">
             <i class="bx bx-link-external"></i> <strong>Preview Email:</strong>
-            <a href="${data.previewUrl}" target="_blank" style="color:var(--color-primary); margin-left:4px;">${data.previewUrl}</a>
+            <a href="${escapeHtml(safePreview)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-primary); margin-left:4px;">${escapeHtml(safePreview)}</a>
           </div>` : '';
 
       body.innerHTML = `
         <div style="text-align:center; padding:12px 0 16px;">
           <i class="bx bx-send" style="font-size:40px; color:var(--color-primary);"></i>
-          <h3 style="margin:8px 0 4px;">Reminders Sent for ${data.sent} Driver(s)</h3>
-          <p style="color:var(--text-sub); font-size:13px;">${data.message}</p>
+          <h3 style="margin:8px 0 4px;">Reminders Sent for ${Number(data.sent)} Driver(s)</h3>
+          <p style="color:var(--text-sub); font-size:13px;">${escapeHtml(data.message)}</p>
         </div>
         ${rows}
         ${previewLink}`;
     }
   } catch (err) {
     body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--color-danger);">
-      <i class="bx bx-error" style="font-size:36px;"></i><br>Error: ${err.message}
+      <i class="bx bx-error" style="font-size:36px;"></i><br>Error: ${escapeHtml(err.message)}
     </div>`;
   }
 });
@@ -1878,7 +1979,7 @@ let currentDocVehicleId = null;
 async function openDocumentModal(vehicleId, vehicleName) {
   currentDocVehicleId = vehicleId;
   const modal = document.getElementById('modal-documents');
-  document.getElementById('doc-vehicle-info').innerHTML = `<i class="bx bx-car"></i> <strong>${vehicleName}</strong> — Registration Documents & Files`;
+  document.getElementById('doc-vehicle-info').innerHTML = `<i class="bx bx-car"></i> <strong>${escapeHtml(vehicleName)}</strong> — Registration Documents & Files`;
   document.getElementById('doc-file-input').value = '';
   modal.classList.add('show');
   await refreshDocList();
@@ -1891,23 +1992,60 @@ async function refreshDocList() {
   try {
     const res = await authFetch(`${API_BASE}/vehicles/${currentDocVehicleId}/documents`);
     const files = await res.json();
+    if (!res.ok) throw new Error(files.error || 'Failed to load documents');
 
     if (!files.length) {
       docList.innerHTML = '<div style="color:var(--text-muted); font-size:13px; padding:8px; text-align:center;"><i class="bx bx-folder-open" style="font-size:28px; display:block; margin-bottom:4px;"></i>No documents uploaded yet.</div>';
       return;
     }
 
+    const canDelete = state.permissions?.canDeleteVehicle;
     docList.innerHTML = files.map(f => `
       <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; background:var(--bg-card); border:1px solid var(--border-color); margin-bottom:8px;">
-        <i class="bx ${f.name.endsWith('.pdf') ? 'bxs-file-pdf' : 'bxs-file-image'}" style="font-size:22px; color:var(--color-primary);"></i>
-        <span style="flex:1; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${f.name}</span>
-        <a href="${f.url}" target="_blank" class="btn btn-secondary btn-sm" style="padding:4px 10px; font-size:12px;"><i class="bx bx-download"></i> View</a>
-        <button onclick="deleteDocument('${f.filename}')" class="btn btn-danger btn-sm" style="padding:4px 10px; font-size:12px;"><i class="bx bx-trash"></i></button>
+        <i class="bx ${String(f.name).toLowerCase().endsWith('.pdf') ? 'bxs-file-pdf' : 'bxs-file-image'}" style="font-size:22px; color:var(--color-primary);"></i>
+        <span style="flex:1; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(f.name)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="download-doc" data-filename="${escapeHtml(f.filename)}" data-name="${escapeHtml(f.name)}" style="padding:4px 10px; font-size:12px;"><i class="bx bx-download"></i> View</button>
+        ${canDelete ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-doc" data-filename="${escapeHtml(f.filename)}" style="padding:4px 10px; font-size:12px;"><i class="bx bx-trash"></i></button>` : ''}
       </div>`).join('');
   } catch (err) {
-    docList.innerHTML = `<div style="color:var(--color-danger); font-size:13px; padding:8px;">Error: ${err.message}</div>`;
+    docList.innerHTML = `<div style="color:var(--color-danger); font-size:13px; padding:8px;">Error: ${escapeHtml(err.message)}</div>`;
   }
 }
+
+async function downloadDocument(vehicleId, filename, displayName) {
+  try {
+    const res = await authFetch(`${API_BASE}/vehicles/${vehicleId}/documents/${encodeURIComponent(filename)}/download`);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to download document');
+    }
+    const blob = await res.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = displayName || filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 5000);
+  } catch (err) {
+    showNotification('Download failed: ' + err.message, 'danger');
+  }
+}
+
+document.getElementById('doc-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const action = btn.getAttribute('data-action');
+  const filename = btn.getAttribute('data-filename');
+  const displayName = btn.getAttribute('data-name');
+  if (action === 'download-doc' && filename) {
+    downloadDocument(currentDocVehicleId, filename, displayName);
+  }
+  if (action === 'delete-doc' && filename) {
+    deleteDocument(filename);
+  }
+});
 
 document.getElementById('btn-upload-doc').addEventListener('click', async () => {
   const fileInput = document.getElementById('doc-file-input');
@@ -1935,7 +2073,7 @@ document.getElementById('btn-upload-doc').addEventListener('click', async () => 
 async function deleteDocument(filename) {
   if (!confirm('Delete this document?')) return;
   try {
-    const res = await authFetch(`${API_BASE}/vehicles/${currentDocVehicleId}/documents/${filename}`, { method: 'DELETE' });
+    const res = await authFetch(`${API_BASE}/vehicles/${currentDocVehicleId}/documents/${encodeURIComponent(filename)}`, { method: 'DELETE' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
     showNotification('Document deleted.', 'success');
