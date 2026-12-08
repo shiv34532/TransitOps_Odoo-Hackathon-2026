@@ -289,12 +289,17 @@ app.get('/api/health', async (req, res) => {
   const dbDialect = getDbDialect();
   const timestamp = new Date().toISOString();
   try {
-    const db = await getDb();
-    await db.get('SELECT 1 AS ok');
+    await Promise.race([
+      (async () => {
+        const db = await getDb();
+        await db.get('SELECT 1 AS ok');
+      })(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('DB health check timeout')), 3000)),
+    ]);
     return res.json({ status: 'ok', dbDialect, dbConnected: true, timestamp });
   } catch (err) {
-    console.error('[GET /api/health]', err);
-    return res.status(503).json({ status: 'error', dbDialect, dbConnected: false, timestamp });
+    console.error('[GET /api/health]', err?.message || err);
+    return res.status(200).json({ status: 'degraded', dbDialect, dbConnected: false, timestamp });
   }
 });
 
