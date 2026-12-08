@@ -27,203 +27,409 @@
     <div class="blob blob-2"></div>
   </div>
 
-  <!-- ================= AUTHENTICATION / LOGIN VIEW ================= -->
+  <!-- ================= AUTHENTICATION / HOMEPAGE VIEW ================= -->
   <div id="login-container" class="auth-wrapper">
-    <div class="auth-split-layout">
-      <!-- Left Column: Login / Register Pane -->
-      <div class="auth-left-pane">
-        <!-- Card 1: Login Card -->
-        <div id="auth-card-login" class="auth-card">
-          <div class="auth-header">
-            <div class="logo">
-              <i class="bx bxs-directions logo-icon"></i>
-              <span>TransitOps</span>
+    <div class="landing-shell">
+      <!-- Top Entry Navigation Bar -->
+      <header class="landing-navbar">
+        <div class="landing-brand">
+          <div class="logo">
+            <i class="bx bxs-directions logo-icon"></i>
+            <span>TransitOps</span>
+          </div>
+          <span class="landing-badge">Enterprise Fleet Suite</span>
+        </div>
+
+        <nav class="landing-nav-links" aria-label="Homepage sections">
+          <a href="#entry-platform-overview" class="landing-nav-link">Platform Overview</a>
+          <a href="#entry-services-showcase" class="landing-nav-link">Core Services</a>
+          <a href="#entry-rbac-roles" class="landing-nav-link">Role Access</a>
+        </nav>
+
+        <div class="landing-nav-actions">
+          <button type="button" id="btn-entry-theme-toggle" class="btn-icon" title="Toggle Theme" aria-label="Toggle Theme">
+            <i class="bx bx-sun theme-icon-sun"></i>
+            <i class="bx bx-moon theme-icon-moon"></i>
+          </button>
+          <a href="#auth-panel" class="btn btn-primary btn-sm">
+            <i class="bx bx-log-in-circle"></i>
+            <span>Console Sign In</span>
+          </a>
+        </div>
+      </header>
+
+      <!-- Hero + Auth Split Layout -->
+      <div id="auth-panel" class="auth-split-layout landing-hero-split">
+        <!-- Left Column: Login / Register / Forgot Password Pane -->
+        <div class="auth-left-pane">
+          <!-- Card 1: Login Card -->
+          <div id="auth-card-login" class="auth-card">
+            <div class="auth-header">
+              <div class="logo">
+                <i class="bx bxs-directions logo-icon"></i>
+                <span>TransitOps</span>
+              </div>
+              <h2>Enterprise Access</h2>
+              <p>Log in to manage operations, assets, and analytics.</p>
             </div>
-            <h2>Enterprise Access</h2>
-            <p>Log in to manage operations, assets, and analytics.</p>
+
+            <div id="login-error-alert" class="alert alert-danger hidden"></div>
+
+            <form id="login-form">
+              <div class="form-group">
+                <label for="login-email">Email Address</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-envelope input-icon"></i>
+                  <input type="email" id="login-email" placeholder="name@company.com" required value="manager@transitops.com">
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="login-password">Password</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-lock-alt input-icon"></i>
+                  <input type="password" id="login-password" placeholder="••••••••" required value="manager123">
+                </div>
+              </div>
+
+              <div class="auth-forgot-row">
+                <a href="#" id="link-to-forgot">Forgot Password?</a>
+              </div>
+
+              <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
+                <span>Login to Console</span>
+                <i class="bx bx-log-in-circle"></i>
+              </button>
+            </form>
+
+            <p class="auth-toggle-text">Don't have an account? <a href="#" id="link-to-register">Register here</a></p>
+
+            <div class="quick-login-section">
+              <h4>Quick Test Login:</h4>
+              <div class="quick-login-pills">
+                <button type="button" class="pill-btn" data-quick-login="manager">Fleet Manager</button>
+                <button type="button" class="pill-btn" data-quick-login="safety">Safety Officer</button>
+                <button type="button" class="pill-btn" data-quick-login="driver">Driver</button>
+                <button type="button" class="pill-btn" data-quick-login="finance">Finance Analyst</button>
+              </div>
+            </div>
           </div>
 
-          <div id="login-error-alert" class="alert alert-danger hidden"></div>
-
-          <form id="login-form">
-            <div class="form-group">
-              <label for="login-email">Email Address</label>
-              <div class="input-wrapper">
-                <i class="bx bx-envelope input-icon"></i>
-                <input type="email" id="login-email" placeholder="name@company.com" required value="manager@transitops.com">
+          <!-- Card 2: Register Card (Initially hidden) -->
+          <div id="auth-card-register" class="auth-card hidden">
+            <div class="auth-header">
+              <div class="logo">
+                <i class="bx bxs-directions logo-icon"></i>
+                <span>TransitOps</span>
               </div>
+              <h2>Create Account</h2>
+              <p>Register a new operator profile to enter the system.</p>
             </div>
 
-            <div class="form-group">
-              <label for="login-password">Password</label>
-              <div class="input-wrapper">
-                <i class="bx bx-lock-alt input-icon"></i>
-                <input type="password" id="login-password" placeholder="••••••••" required value="manager123">
+            <div id="register-error-alert" class="alert alert-danger hidden"></div>
+
+            <form id="register-form">
+              <div class="form-group">
+                <label for="register-name">Full Name</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-user input-icon"></i>
+                  <input type="text" id="register-name" placeholder="John Doe" required>
+                </div>
               </div>
+
+              <div class="form-group">
+                <label for="register-email">Email Address</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-envelope input-icon"></i>
+                  <input type="email" id="register-email" placeholder="name@company.com" required>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="register-password">Password</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-lock-alt input-icon"></i>
+                  <input type="password" id="register-password" placeholder="••••••••" required>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="register-role">System Role</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-shield input-icon"></i>
+                  <select id="register-role" required>
+                    <option value="Driver">Driver</option>
+                    <option value="Safety Officer">Safety Officer</option>
+                    <option value="Financial Analyst">Financial Analyst</option>
+                    <option value="Fleet Manager">Fleet Manager</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-group hidden" id="register-invite-group">
+                <label for="register-invite-code">Manager Invite Code (if required)</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-key input-icon"></i>
+                  <input type="text" id="register-invite-code" placeholder="Enter manager invite code">
+                </div>
+              </div>
+
+              <button type="submit" id="btn-register-submit" class="btn btn-primary btn-block">
+                <span>Create Account</span>
+                <i class="bx bx-user-plus"></i>
+              </button>
+            </form>
+
+            <p class="auth-toggle-text">Already have an account? <a href="#" id="link-to-login">Login here</a></p>
+          </div>
+
+          <!-- Card 3: Forgot & Reset Password Card (Initially hidden) -->
+          <div id="auth-card-forgot" class="auth-card hidden">
+            <div class="auth-header">
+              <div class="logo">
+                <i class="bx bxs-directions logo-icon"></i>
+                <span>TransitOps</span>
+              </div>
+              <h2>Reset Password</h2>
+              <p>Request a reset token and set a new password for your account.</p>
             </div>
 
-            <div class="auth-forgot-row">
-              <a href="#" id="link-to-forgot">Forgot Password?</a>
-            </div>
+            <div id="forgot-status-alert" class="alert hidden"></div>
 
-            <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">
-              <span>Login to Console</span>
-              <i class="bx bx-log-in-circle"></i>
-            </button>
-          </form>
+            <form id="forgot-request-form">
+              <div class="form-group">
+                <label for="forgot-email">Registered Email Address</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-envelope input-icon"></i>
+                  <input type="email" id="forgot-email" placeholder="name@company.com" required>
+                </div>
+              </div>
 
-          <p class="auth-toggle-text">Don't have an account? <a href="#" id="link-to-register">Register here</a></p>
+              <button type="submit" id="btn-forgot-submit" class="btn btn-primary btn-block">
+                <span>Send Reset Token</span>
+                <i class="bx bx-mail-send"></i>
+              </button>
+            </form>
 
-          <div class="quick-login-section">
-            <h4>Quick Test Login:</h4>
-            <div class="quick-login-pills">
-              <button type="button" class="pill-btn" data-quick-login="manager">Fleet Manager</button>
-              <button type="button" class="pill-btn" data-quick-login="safety">Safety Officer</button>
-              <button type="button" class="pill-btn" data-quick-login="driver">Driver</button>
-              <button type="button" class="pill-btn" data-quick-login="finance">Finance Analyst</button>
-            </div>
+            <form id="reset-password-form" class="auth-reset-section">
+              <div class="form-group">
+                <label for="reset-token">Reset Token</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-key input-icon"></i>
+                  <input type="text" id="reset-token" placeholder="Paste 48-character reset token" required>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="reset-new-password">New Password</label>
+                <div class="input-wrapper">
+                  <i class="bx bx-lock-alt input-icon"></i>
+                  <input type="password" id="reset-new-password" placeholder="Minimum 8 characters" required minlength="8">
+                </div>
+              </div>
+
+              <button type="submit" id="btn-reset-submit" class="btn btn-secondary btn-block">
+                <span>Reset Password</span>
+                <i class="bx bx-check-shield"></i>
+              </button>
+            </form>
+
+            <p class="auth-toggle-text">Remembered your password? <a href="#" id="link-forgot-to-login">Back to Login</a></p>
           </div>
         </div>
 
-        <!-- Card 2: Register Card (Initially hidden) -->
-        <div id="auth-card-register" class="auth-card hidden">
-          <div class="auth-header">
-            <div class="logo">
-              <i class="bx bxs-directions logo-icon"></i>
-              <span>TransitOps</span>
+        <!-- Right Column: Platform Overview Hero Pane -->
+        <div id="entry-platform-overview" class="auth-right-pane">
+          <div class="auth-banner-wrap">
+            <div class="hero-copy-block">
+              <span class="hero-eyebrow"><i class="bx bx-radar"></i> Unified Logistics &amp; Fleet Intelligence</span>
+              <h1>Smart Fleet Operations, Zero Friction.</h1>
+              <p class="hero-summary">
+                TransitOps is an enterprise fleet command platform that unifies vehicle asset health,
+                driver license compliance, payload-validated cargo dispatch, and maintenance-to-ROI financial analytics.
+              </p>
+              <div class="hero-highlight-pills">
+                <span class="hero-pill"><i class="bx bx-check-shield"></i> License &amp; Payload Gatekeeping</span>
+                <span class="hero-pill"><i class="bx bx-layer"></i> 4 Role-Gated Consoles</span>
+                <span class="hero-pill"><i class="bx bx-line-chart"></i> Live ROI &amp; Fuel Telemetry</span>
+              </div>
+              <div class="hero-cta-row">
+                <a href="#entry-services-showcase" class="btn btn-secondary">
+                  <span>Explore Core Services</span>
+                  <i class="bx bx-down-arrow-alt"></i>
+                </a>
+                <a href="#entry-rbac-roles" class="hero-text-link">View Role Matrix <i class="bx bx-right-arrow-alt"></i></a>
+              </div>
             </div>
-            <h2>Create Account</h2>
-            <p>Register a new operator profile to enter the system.</p>
+
+            <div class="hero-visual-stage">
+              <img src="assets/welcome.png" alt="TransitOps Fleet Operations Hub" class="auth-banner-img">
+              <div class="auth-banner-overlay">
+                <div class="overlay-thumb">
+                  <img src="assets/banner.png" alt="TransitOps Logistics Banner">
+                </div>
+                <div class="overlay-copy">
+                  <h2>End-to-End Fleet Command</h2>
+                  <p>From vehicle onboarding &amp; document vaults to atomic trip dispatch and CSV/PDF ROI reporting.</p>
+                </div>
+              </div>
+            </div>
           </div>
-
-          <div id="register-error-alert" class="alert alert-danger hidden"></div>
-
-          <form id="register-form">
-            <div class="form-group">
-              <label for="register-name">Full Name</label>
-              <div class="input-wrapper">
-                <i class="bx bx-user input-icon"></i>
-                <input type="text" id="register-name" placeholder="John Doe" required>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="register-email">Email Address</label>
-              <div class="input-wrapper">
-                <i class="bx bx-envelope input-icon"></i>
-                <input type="email" id="register-email" placeholder="name@company.com" required>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="register-password">Password</label>
-              <div class="input-wrapper">
-                <i class="bx bx-lock-alt input-icon"></i>
-                <input type="password" id="register-password" placeholder="••••••••" required>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="register-role">System Role</label>
-              <div class="input-wrapper">
-                <i class="bx bx-shield input-icon"></i>
-                <select id="register-role" required>
-                  <option value="Driver">Driver</option>
-                  <option value="Safety Officer">Safety Officer</option>
-                  <option value="Financial Analyst">Financial Analyst</option>
-                  <option value="Fleet Manager">Fleet Manager</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="form-group hidden" id="register-invite-group">
-              <label for="register-invite-code">Manager Invite Code (if required)</label>
-              <div class="input-wrapper">
-                <i class="bx bx-key input-icon"></i>
-                <input type="text" id="register-invite-code" placeholder="Enter manager invite code">
-              </div>
-            </div>
-
-            <button type="submit" id="btn-register-submit" class="btn btn-primary btn-block">
-              <span>Create Account</span>
-              <i class="bx bx-user-plus"></i>
-            </button>
-          </form>
-
-          <p class="auth-toggle-text">Already have an account? <a href="#" id="link-to-login">Login here</a></p>
-        </div>
-
-        <!-- Card 3: Forgot & Reset Password Card (Initially hidden) -->
-        <div id="auth-card-forgot" class="auth-card hidden">
-          <div class="auth-header">
-            <div class="logo">
-              <i class="bx bxs-directions logo-icon"></i>
-              <span>TransitOps</span>
-            </div>
-            <h2>Reset Password</h2>
-            <p>Request a reset token and set a new password for your account.</p>
-          </div>
-
-          <div id="forgot-status-alert" class="alert hidden"></div>
-
-          <form id="forgot-request-form">
-            <div class="form-group">
-              <label for="forgot-email">Registered Email Address</label>
-              <div class="input-wrapper">
-                <i class="bx bx-envelope input-icon"></i>
-                <input type="email" id="forgot-email" placeholder="name@company.com" required>
-              </div>
-            </div>
-
-            <button type="submit" id="btn-forgot-submit" class="btn btn-primary btn-block">
-              <span>Send Reset Token</span>
-              <i class="bx bx-mail-send"></i>
-            </button>
-          </form>
-
-          <form id="reset-password-form" class="auth-reset-section">
-            <div class="form-group">
-              <label for="reset-token">Reset Token</label>
-              <div class="input-wrapper">
-                <i class="bx bx-key input-icon"></i>
-                <input type="text" id="reset-token" placeholder="Paste 48-character reset token" required>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label for="reset-new-password">New Password</label>
-              <div class="input-wrapper">
-                <i class="bx bx-lock-alt input-icon"></i>
-                <input type="password" id="reset-new-password" placeholder="Minimum 8 characters" required minlength="8">
-              </div>
-            </div>
-
-            <button type="submit" id="btn-reset-submit" class="btn btn-secondary btn-block">
-              <span>Reset Password</span>
-              <i class="bx bx-check-shield"></i>
-            </button>
-          </form>
-
-          <p class="auth-toggle-text">Remembered your password? <a href="#" id="link-forgot-to-login">Back to Login</a></p>
         </div>
       </div>
-      <!-- Right Column: Interactive Banner graphic -->
-      <div class="auth-right-pane">
-        <div class="auth-banner-wrap">
-          <img src="assets/banner.png" alt="TransitOps Logistics Banner" class="auth-banner-img">
-          <div class="auth-banner-overlay">
-            <h2>TransitOps Console</h2>
-            <p>Smart Fleet Operations, Zero Friction. Powered by Advanced Agentic Logistics.</p>
+
+      <!-- Platform Overview & 4 Core Services Showcase -->
+      <section id="entry-services-showcase" class="services-showcase-section">
+        <div class="section-header-block">
+          <span class="section-eyebrow">Platform Overview &amp; Services Showcase</span>
+          <h2>Four Integrated Pillars of Enterprise Fleet Control</h2>
+          <p>
+            Every operational step in TransitOps connects directly to transactional business rules, role-based access control,
+            and live fleet utilization dashboards.
+          </p>
+        </div>
+
+        <div class="services-grid" id="entry-services-grid">
+          <!-- Service 1: Fleet Vehicle Registry & Asset Health -->
+          <article class="service-card card">
+            <div class="service-media">
+              <img src="assets/fleet_header.png" alt="Fleet Vehicle Registry and Asset Health" class="service-hero-img">
+              <span class="service-tag badge badge-info">01 • Asset Registry</span>
+            </div>
+            <div class="service-body">
+              <h3>Fleet Vehicle Registry &amp; Asset Health</h3>
+              <p>
+                Centralize heavy trucks, cargo vans, and light sedans with live lifecycle status tracking
+                (Available, On Trip, In Shop, Retired), payload limits, odometer telemetry, and vehicle document vaults.
+              </p>
+              <div class="vehicle-class-strip" aria-label="Supported fleet classes">
+                <div class="vehicle-class-chip">
+                  <img src="assets/truck.png" alt="Truck">
+                  <span>Heavy Trucks</span>
+                </div>
+                <div class="vehicle-class-chip">
+                  <img src="assets/van.png" alt="Van">
+                  <span>Cargo Vans</span>
+                </div>
+                <div class="vehicle-class-chip">
+                  <img src="assets/sedan.png" alt="Sedan">
+                  <span>Light Sedans</span>
+                </div>
+              </div>
+              <ul class="service-feature-list">
+                <li><i class="bx bx-check"></i> Unique registration, region &amp; acquisition cost tracking</li>
+                <li><i class="bx bx-check"></i> Sanitized PDF, JPG, PNG &amp; DOC vault per vehicle</li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Service 2: Driver Compliance & License Safety -->
+          <article class="service-card card">
+            <div class="service-media">
+              <img src="assets/driver_header.png" alt="Driver Compliance and License Safety" class="service-hero-img">
+              <span class="service-tag badge badge-warning">02 • Compliance &amp; Safety</span>
+            </div>
+            <div class="service-body">
+              <h3>Driver Compliance &amp; License Safety</h3>
+              <p>
+                Prevent compliance violations before dispatch with automated license expiration scanning,
+                Light/Heavy category checks, 0–100 safety scorecards, and expiring-license alert reminders.
+              </p>
+              <ul class="service-feature-list">
+                <li><i class="bx bx-check"></i> Hard dispatch block on expired or suspended drivers</li>
+                <li><i class="bx bx-check"></i> Safety score monitoring &amp; compliance bulletins</li>
+                <li><i class="bx bx-check"></i> One-click expiring license reminder notifications</li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Service 3: Smart Cargo Trip Dispatch -->
+          <article class="service-card card">
+            <div class="service-media">
+              <img src="assets/route_header.png" alt="Smart Cargo Trip Dispatch" class="service-hero-img">
+              <span class="service-tag badge badge-purple">03 • Route Dispatch</span>
+            </div>
+            <div class="service-body">
+              <h3>Smart Cargo Trip Dispatch</h3>
+              <p>
+                Manage multi-stage delivery routes across Draft, Dispatched, Completed, and Cancelled states with
+                strict cargo capacity enforcement and transactional vehicle &amp; driver resource locking.
+              </p>
+              <ul class="service-feature-list">
+                <li><i class="bx bx-check"></i> Validates cargo load &le; vehicle max payload capacity</li>
+                <li><i class="bx bx-check"></i> Atomic vehicle &amp; driver status lock on route dispatch</li>
+                <li><i class="bx bx-check"></i> Final odometer &amp; fuel capture on trip completion</li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Service 4: Maintenance, Fuel & Financial Analytics -->
+          <article class="service-card card">
+            <div class="service-media">
+              <img src="assets/analytics.png" alt="Maintenance, Fuel and Financial Analytics" class="service-hero-img">
+              <span class="service-tag badge badge-success">04 • Maintenance &amp; ROI</span>
+            </div>
+            <div class="service-body">
+              <h3>Maintenance, Fuel &amp; Financial Analytics</h3>
+              <p>
+                Connect garage repair orders, fuel purchase logs, and toll/insurance expenses directly to
+                per-vehicle operating costs, km/L fuel efficiency, and net ROI with CSV &amp; PDF exports.
+              </p>
+              <div class="module-thumb-strip" aria-label="Maintenance and Finance modules">
+                <div class="module-thumb-chip">
+                  <img src="assets/maintenance_header.png" alt="Maintenance Center">
+                  <span>Garage &amp; Repairs</span>
+                </div>
+                <div class="module-thumb-chip">
+                  <img src="assets/finance_header.png" alt="Finance and Fuel Ledgers">
+                  <span>Fuel &amp; Expense Ledgers</span>
+                </div>
+              </div>
+              <ul class="service-feature-list">
+                <li><i class="bx bx-check"></i> Auto-locks vehicles In Shop until service closeout</li>
+                <li><i class="bx bx-check"></i> Live vehicle ROI %, fuel efficiency &amp; CSV/PDF export</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Role-Based Consoles Strip -->
+      <section id="entry-rbac-roles" class="landing-roles-section card">
+        <div class="roles-header">
+          <div>
+            <span class="section-eyebrow">Role-Based Access Control</span>
+            <h3>Four Purpose-Built Consoles</h3>
+          </div>
+          <p>Use the Quick Test Login buttons above or register a role profile to explore each tailored workspace.</p>
+        </div>
+        <div class="roles-grid">
+          <div class="role-summary-card">
+            <span class="badge badge-info">Fleet Manager</span>
+            <p>Full operational command across vehicles, drivers, dispatch, maintenance, finances, analytics, and settings.</p>
+          </div>
+          <div class="role-summary-card">
+            <span class="badge badge-warning">Safety Officer</span>
+            <p>Driver profile management, license expiry reminders, safety scoring, and maintenance order intake.</p>
+          </div>
+          <div class="role-summary-card">
+            <span class="badge badge-success">Driver</span>
+            <p>Access fleet availability, driver compliance view, and draft trip route creation within assigned boundaries.</p>
+          </div>
+          <div class="role-summary-card">
+            <span class="badge badge-purple">Financial Analyst</span>
+            <p>Manage fuel &amp; operational expense ledgers, review vehicle ROI metrics, and export CSV/PDF reports.</p>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   </div>
 
   <!-- ================= MAIN APP VIEW ================= -->
   <div id="app-container" class="app-layout hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
     <!-- Sidebar Navigation -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="app-sidebar">
       <div class="sidebar-header">
         <div class="logo">
           <i class="bx bxs-directions logo-icon"></i>
@@ -232,9 +438,13 @@
       </div>
 
       <nav class="sidebar-nav">
-        <a href="#dashboard" class="nav-item active" data-tab="dashboard">
+        <a href="#dashboard" class="nav-item active" data-tab="dashboard" id="nav-dashboard">
           <i class="bx bx-grid-alt"></i>
           <span>Dashboard</span>
+        </a>
+        <a href="#overview" class="nav-item" data-tab="overview" id="nav-overview">
+          <i class="bx bx-compass"></i>
+          <span>Platform Overview</span>
         </a>
         <a href="#vehicles" class="nav-item" data-tab="vehicles" id="nav-vehicles">
           <i class="bx bx-cabinet"></i>
@@ -285,9 +495,14 @@
     <main class="main-content">
       <!-- Top header bar -->
       <header class="top-header">
-        <div class="header-title">
-          <h1 id="page-title">Dashboard</h1>
-          <p id="page-description">Real-time parameters, compliance tracking, and asset utilization</p>
+        <div class="header-left-cluster">
+          <button type="button" id="btn-mobile-menu" class="btn-icon mobile-menu-btn" title="Open Navigation" aria-label="Open Navigation">
+            <i class="bx bx-menu"></i>
+          </button>
+          <div class="header-title">
+            <h1 id="page-title">Dashboard</h1>
+            <p id="page-description">Real-time parameters, compliance tracking, and asset utilization</p>
+          </div>
         </div>
         <div class="header-actions">
           <button id="btn-theme-toggle" class="btn-icon" title="Toggle Theme">
@@ -465,6 +680,23 @@
               <!-- Activity log items injected by JS -->
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- TAB: PLATFORM OVERVIEW -->
+      <section id="tab-overview" class="tab-pane hidden">
+        <div class="welcome-card card overview-banner-card">
+          <div class="welcome-card-content">
+            <h2>TransitOps Platform Overview &amp; Services</h2>
+            <p id="overview-role-intro">Explore our four integrated fleet operations pillars and jump directly to your authorized modules.</p>
+          </div>
+          <div class="welcome-card-graphic">
+            <img src="assets/welcome.png" alt="TransitOps Platform Overview" class="welcome-banner-img">
+          </div>
+        </div>
+
+        <div class="services-grid" id="overview-services-grid">
+          <!-- Dynamically populated with role-aware service cards -->
         </div>
       </section>
 

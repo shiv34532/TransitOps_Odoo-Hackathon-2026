@@ -397,7 +397,7 @@ btnLogout.addEventListener('click', async () => {
 // Full RBAC Permission Map
 const ROLE_PERMISSIONS = {
   'Fleet Manager': {
-    tabs: ['dashboard', 'vehicles', 'drivers', 'trips', 'maintenance', 'expenses', 'reports', 'settings'],
+    tabs: ['dashboard', 'overview', 'vehicles', 'drivers', 'trips', 'maintenance', 'expenses', 'reports', 'settings'],
     canAddVehicle: true,
     canEditVehicle: true,
     canDeleteVehicle: true,
@@ -417,7 +417,7 @@ const ROLE_PERMISSIONS = {
     greetingSub: 'Full access — manage vehicles, drivers, dispatch, maintenance and finances'
   },
   'Safety Officer': {
-    tabs: ['dashboard', 'vehicles', 'drivers', 'trips', 'maintenance'],
+    tabs: ['dashboard', 'overview', 'vehicles', 'drivers', 'trips', 'maintenance'],
     canAddVehicle: false,
     canEditVehicle: false,
     canDeleteVehicle: false,
@@ -437,7 +437,7 @@ const ROLE_PERMISSIONS = {
     greetingSub: 'Monitor driver licenses, safety scores, and maintenance compliance'
   },
   'Driver': {
-    tabs: ['dashboard', 'vehicles', 'drivers', 'trips'],
+    tabs: ['dashboard', 'overview', 'vehicles', 'drivers', 'trips'],
     canAddVehicle: false,
     canEditVehicle: false,
     canDeleteVehicle: false,
@@ -457,7 +457,7 @@ const ROLE_PERMISSIONS = {
     greetingSub: 'View assigned trips, vehicle details, and your current status'
   },
   'Financial Analyst': {
-    tabs: ['dashboard', 'vehicles', 'drivers', 'trips', 'expenses', 'reports'],
+    tabs: ['dashboard', 'overview', 'vehicles', 'drivers', 'trips', 'expenses', 'reports'],
     canAddVehicle: false,
     canEditVehicle: false,
     canDeleteVehicle: false,
@@ -494,7 +494,7 @@ function updateUserUI() {
   roleEl.className = `user-role badge ${perms.badgeColor}`;
 
   // --- NAV TAB VISIBILITY ---
-  const allNavIds = ['nav-vehicles', 'nav-drivers', 'nav-trips', 'nav-maintenance', 'nav-expenses', 'nav-reports'];
+  const allNavIds = ['nav-overview', 'nav-vehicles', 'nav-drivers', 'nav-trips', 'nav-maintenance', 'nav-expenses', 'nav-reports'];
   allNavIds.forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -585,11 +585,31 @@ function showNotification(message, type = 'success') {
 
 const navItems = document.querySelectorAll('.nav-item');
 const tabPanes = document.querySelectorAll('.tab-pane');
+const appSidebar = document.getElementById('app-sidebar');
+const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+const btnMobileMenu = document.getElementById('btn-mobile-menu');
+
+function closeMobileSidebar() {
+  if (appSidebar) appSidebar.classList.remove('open');
+  if (sidebarBackdrop) sidebarBackdrop.classList.remove('show');
+}
+
+if (btnMobileMenu && appSidebar) {
+  btnMobileMenu.addEventListener('click', () => {
+    const isOpen = appSidebar.classList.toggle('open');
+    if (sidebarBackdrop) sidebarBackdrop.classList.toggle('show', isOpen);
+  });
+}
+
+if (sidebarBackdrop) {
+  sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+}
 
 navItems.forEach(item => {
   item.addEventListener('click', (e) => {
     e.preventDefault();
     const tabName = item.getAttribute('data-tab');
+    closeMobileSidebar();
     switchTab(tabName);
   });
 });
@@ -624,6 +644,7 @@ function switchTab(tabName) {
   // Dynamic header titles
   const titles = {
     dashboard: { title: 'Console Dashboard', desc: 'Real-time parameters, compliance tracking, and asset utilization' },
+    overview: { title: 'Platform Overview', desc: 'Explore TransitOps architecture, 4 core service modules, and role capabilities' },
     vehicles: { title: 'Vehicle Registry', desc: 'Manage registered vehicles and monitor status logs' },
     drivers: { title: 'Driver Management', desc: 'Track driver qualifications, safety scores, and compliance' },
     trips: { title: 'Trips & Dispatch', desc: 'Assign vehicles and drivers to delivery routes' },
@@ -645,6 +666,9 @@ function loadTabData(tabName) {
   switch (tabName) {
     case 'dashboard':
       fetchDashboardStats();
+      break;
+    case 'overview':
+      renderOverviewTab();
       break;
     case 'vehicles':
       fetchVehicles();
@@ -668,6 +692,141 @@ function loadTabData(tabName) {
       loadSettings();
       break;
   }
+}
+
+const SERVICES_CATALOG = [
+  {
+    tag: '01 • Asset Registry',
+    badgeClass: 'badge-info',
+    title: 'Fleet Vehicle Registry & Asset Health',
+    heroImg: 'assets/fleet_header.png',
+    heroAlt: 'Fleet Vehicle Registry and Asset Health',
+    description: 'Centralize heavy trucks, cargo vans, and light sedans with live lifecycle status tracking (Available, On Trip, In Shop, Retired), payload limits, odometer telemetry, and vehicle document vaults.',
+    chipsType: 'vehicle',
+    chips: [
+      { img: 'assets/truck.png', label: 'Heavy Trucks' },
+      { img: 'assets/van.png', label: 'Cargo Vans' },
+      { img: 'assets/sedan.png', label: 'Light Sedans' }
+    ],
+    features: [
+      'Unique registration, region & acquisition cost tracking',
+      'Sanitized PDF, JPG, PNG & DOC vault per vehicle'
+    ],
+    actions: [{ tab: 'vehicles', label: 'Open Vehicle Registry', icon: 'bx-cabinet' }]
+  },
+  {
+    tag: '02 • Compliance & Safety',
+    badgeClass: 'badge-warning',
+    title: 'Driver Compliance & License Safety',
+    heroImg: 'assets/driver_header.png',
+    heroAlt: 'Driver Compliance and License Safety',
+    description: 'Prevent compliance violations before dispatch with automated license expiration scanning, Light/Heavy category checks, 0–100 safety scorecards, and expiring-license alert reminders.',
+    chips: [],
+    features: [
+      'Hard dispatch block on expired or suspended drivers',
+      'Safety score monitoring & compliance bulletins',
+      'One-click expiring license reminder notifications'
+    ],
+    actions: [{ tab: 'drivers', label: 'Open Driver Profiles', icon: 'bx-user-circle' }]
+  },
+  {
+    tag: '03 • Route Dispatch',
+    badgeClass: 'badge-purple',
+    title: 'Smart Cargo Trip Dispatch',
+    heroImg: 'assets/route_header.png',
+    heroAlt: 'Smart Cargo Trip Dispatch',
+    description: 'Manage multi-stage delivery routes across Draft, Dispatched, Completed, and Cancelled states with strict cargo capacity enforcement and transactional vehicle & driver resource locking.',
+    chips: [],
+    features: [
+      'Validates cargo load <= vehicle max payload capacity',
+      'Atomic vehicle & driver status lock on route dispatch',
+      'Final odometer & fuel capture on trip completion'
+    ],
+    actions: [{ tab: 'trips', label: 'Open Trip Dispatch', icon: 'bx-navigation' }]
+  },
+  {
+    tag: '04 • Maintenance & ROI',
+    badgeClass: 'badge-success',
+    title: 'Maintenance, Fuel & Financial Analytics',
+    heroImg: 'assets/analytics.png',
+    heroAlt: 'Maintenance, Fuel and Financial Analytics',
+    description: 'Connect garage repair orders, fuel purchase logs, and toll/insurance expenses directly to per-vehicle operating costs, km/L fuel efficiency, and net ROI with CSV & PDF exports.',
+    chipsType: 'module',
+    chips: [
+      { img: 'assets/maintenance_header.png', label: 'Garage & Repairs' },
+      { img: 'assets/finance_header.png', label: 'Fuel & Expense Ledgers' }
+    ],
+    features: [
+      'Auto-locks vehicles In Shop until service closeout',
+      'Live vehicle ROI %, fuel efficiency & CSV/PDF export'
+    ],
+    actions: [
+      { tab: 'maintenance', label: 'Maintenance', icon: 'bx-wrench' },
+      { tab: 'expenses', label: 'Fuel & Expenses', icon: 'bx-receipt' },
+      { tab: 'reports', label: 'Analytics', icon: 'bx-trending-up' }
+    ]
+  }
+];
+
+function renderOverviewTab() {
+  const grid = document.getElementById('overview-services-grid');
+  if (!grid) return;
+
+  const roleIntro = document.getElementById('overview-role-intro');
+  if (roleIntro && state.user) {
+    const perms = ROLE_PERMISSIONS[state.user.role] || ROLE_PERMISSIONS['Driver'];
+    roleIntro.textContent = `Signed in as ${state.user.name} (${state.user.role}) — ${perms.greetingSub}`;
+  }
+
+  grid.innerHTML = SERVICES_CATALOG.map((svc) => {
+    const chipsHtml = svc.chips.length > 0
+      ? `<div class="${svc.chipsType === 'vehicle' ? 'vehicle-class-strip' : 'module-thumb-strip'}">
+          ${svc.chips.map((c) => `
+            <div class="${svc.chipsType === 'vehicle' ? 'vehicle-class-chip' : 'module-thumb-chip'}">
+              <img src="${escapeHtml(c.img)}" alt="${escapeHtml(c.label)}">
+              <span>${escapeHtml(c.label)}</span>
+            </div>`).join('')}
+        </div>`
+      : '';
+
+    const featuresHtml = svc.features.map((f) => `
+      <li><i class="bx bx-check"></i> ${escapeHtml(f)}</li>`).join('');
+
+    const allowedActions = svc.actions.filter((act) => canAccessTab(act.tab));
+    const actionsHtml = allowedActions.length > 0
+      ? allowedActions.map((act) => `
+          <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="${escapeHtml(act.tab)}">
+            <i class="bx ${escapeHtml(act.icon)}"></i>
+            <span>${escapeHtml(act.label)}</span>
+          </button>`).join('')
+      : `<span class="badge badge-gray">Restricted for ${escapeHtml(state.user?.role || 'current role')}</span>`;
+
+    return `
+      <article class="service-card card">
+        <div class="service-media">
+          <img src="${escapeHtml(svc.heroImg)}" alt="${escapeHtml(svc.heroAlt)}" class="service-hero-img">
+          <span class="service-tag badge ${escapeHtml(svc.badgeClass)}">${escapeHtml(svc.tag)}</span>
+        </div>
+        <div class="service-body">
+          <h3>${escapeHtml(svc.title)}</h3>
+          <p>${escapeHtml(svc.description)}</p>
+          ${chipsHtml}
+          <ul class="service-feature-list">${featuresHtml}</ul>
+          <div class="service-card-actions">${actionsHtml}</div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+const overviewServicesGrid = document.getElementById('overview-services-grid');
+if (overviewServicesGrid) {
+  overviewServicesGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-goto-tab]');
+    if (!btn) return;
+    const targetTab = btn.getAttribute('data-goto-tab');
+    if (targetTab) switchTab(targetTab);
+  });
 }
 
 // =================---------------- SETTINGS LOADERS ----------------=================
@@ -1980,9 +2139,10 @@ document.querySelectorAll('.btn-close-modal').forEach(btn => {
 // =================---------------- THEME / TOGGLE CONFIGS ----------------=================
 
 const themeToggleBtn = document.getElementById('btn-theme-toggle');
+const entryThemeToggleBtn = document.getElementById('btn-entry-theme-toggle');
 const htmlEl = document.documentElement;
 
-themeToggleBtn.addEventListener('click', () => {
+function toggleTheme() {
   const currentTheme = htmlEl.getAttribute('data-theme');
   const newTheme = currentTheme === 'light' ? 'dark' : 'light';
   htmlEl.setAttribute('data-theme', newTheme);
@@ -1992,7 +2152,14 @@ themeToggleBtn.addEventListener('click', () => {
   if (state.activeTab === 'dashboard' && state.token) {
     fetchDashboardStats();
   }
-});
+}
+
+if (themeToggleBtn) {
+  themeToggleBtn.addEventListener('click', toggleTheme);
+}
+if (entryThemeToggleBtn) {
+  entryThemeToggleBtn.addEventListener('click', toggleTheme);
+}
 
 // Load theme on startup
 const savedTheme = localStorage.getItem('transitops_theme') || 'dark';
