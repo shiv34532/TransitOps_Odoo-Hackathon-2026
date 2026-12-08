@@ -4,6 +4,7 @@ require('dotenv').config();
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -45,7 +46,12 @@ const JWT_SECRET = resolveJwtSecret();
 
 // ---------------- FILE UPLOAD CONFIG (HARDENED) ----------------
 
-const uploadDir = path.resolve(__dirname, '../uploads');
+const isServerlessRuntime = Boolean(
+  process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.VERCEL
+);
+const uploadDir = isServerlessRuntime
+  ? path.join(os.tmpdir(), 'transitops-uploads')
+  : path.resolve(__dirname, '../uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 
 const ALLOWED_DOC_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.doc', '.docx']);

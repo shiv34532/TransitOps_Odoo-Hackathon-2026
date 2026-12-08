@@ -1,10 +1,15 @@
 [build]
   publish = "frontend"
 
-# Proxy /api/* requests to your deployed Render backend URL
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  external_node_modules = ["sqlite3", "sqlite"]
+
+# Serve Express API directly via Netlify Functions (zero Render cold starts)
 [[redirects]]
   from = "/api/*"
-  to = "https://transitops-api.onrender.com/api/:splat"
+  to = "/.netlify/functions/api/:splat"
   status = 200
   force = true
 

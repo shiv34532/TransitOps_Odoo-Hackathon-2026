@@ -1,7 +1,5 @@
 const path = require('path');
 const fs = require('fs');
-const sqlite3 = require('sqlite3').verbose();
-const { open } = require('sqlite');
 
 let sqliteInstance = null;
 let sqliteInstancePath = null;
@@ -73,11 +71,11 @@ function buildMysqlConfig() {
   }
 
   return {
-    host: process.env.MYSQL_HOST || '127.0.0.1',
-    port: Number(process.env.MYSQL_PORT || 3306),
-    user: process.env.MYSQL_USER || 'root',
-    password: process.env.MYSQL_PASSWORD || '',
-    database: process.env.MYSQL_DATABASE || 'transitops_db',
+    host: (process.env.MYSQL_HOST || '127.0.0.1').trim(),
+    port: Number((process.env.MYSQL_PORT || '3306').trim()),
+    user: (process.env.MYSQL_USER || 'root').trim(),
+    password: (process.env.MYSQL_PASSWORD || '').replace(/[\r\n]+/g, '').trim(),
+    database: (process.env.MYSQL_DATABASE || 'transitops_db').trim(),
     waitForConnections: true,
     connectionLimit: Number(process.env.MYSQL_POOL_LIMIT || 10),
     queueLimit: 0,
@@ -86,6 +84,8 @@ function buildMysqlConfig() {
 }
 
 async function getSqliteDb() {
+  const sqlite3 = require('sqlite3').verbose();
+  const { open } = require('sqlite');
   const targetPath = getSqlitePath();
   if (sqliteInstance && sqliteInstancePath === targetPath) {
     return sqliteInstance;
